@@ -1,24 +1,30 @@
 name: Claude Code Review
 
+# Review automática de cada PR con el plugin oficial `code-review` de Anthropic.
+# El plugin revisa bugs Y el cumplimiento del CLAUDE.md, así que los checks de
+# la sección "Qué revisar en un PR" se aplican sin repetirlos aquí en un prompt:
+# el CLAUDE.md es la única fuente de verdad de las convenciones.
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+
+# Si se hacen varios pushes seguidos al mismo PR, cancela la review en curso
+# y deja solo la del último commit: no gastamos cuota revisando código obsoleto.
+# El group agrupa las ejecuciones por número de PR, así que PRs distintos no se cancelan entre sí.
+concurrency:
+  group: claude-code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
+    # - Borradores: todavía no están listos; se revisarán al marcarlos con `ready_for_review`.
+    # - Dependabot: sus PRs no reciben secretos (CLAUDE_CODE_OAUTH_TOKEN), así que fallarían siempre.
+    if: github.event.pull_request.draft == false && github.actor != 'dependabot[bot]'
 
     runs-on: ubuntu-latest
+    # Permisos mínimos del GITHUB_TOKEN. Los comentarios en el PR no los publica este token,
+    # sino la GitHub App de Claude: id-token: write permite a la action pedir un token OIDC
+    # y canjearlo por el token de la App.
     permissions:
       contents: read
       pull-requests: read
@@ -38,8 +44,9 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
+          # --comment: publica los hallazgos como comentarios en el PR (si no, solo saldrían en el log de Actions).
           prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
+          # Única herramienta permitida: crear comentarios inline. Principio de mínimo privilegio,
+          # así la review no puede modificar código ni hacer otras acciones en el repo.
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
-          # or https://code.claude.com/docs/en/cli-reference for available options
-
+          # Ver https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
