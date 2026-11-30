@@ -1,4 +1,4 @@
-Una pregu# Rutina Gym Tracker
+# Rutina Gym Tracker
 
 ## Qué es este proyecto
 Proyecto personal de aprendizaje de microservicios con Spring Boot 4 + Angular.
@@ -8,28 +8,39 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 ## Stack
 - Backend: Java 21, Spring Boot 4.1, Spring Data JPA, MySQL
 - Mapeo: MapStruct 1.6.3 (con lombok-mapstruct-binding)
-- Frontend: Angular (última versión, standalone components) — pendiente
+- Migraciones: Flyway (scripts en `src/main/resources/db/migration/`)
+- Frontend: Angular 22, standalone components (en desarrollo)
 - Infra: Docker Compose (local), Kafka (mensajería async entre servicios) — pendiente
 - Testing: JUnit 5, Mockito, Testcontainers (MySQL)
 
 ## Arquitectura
-- `workout-service`: gestión de rutinas, ejercicios y series de entrenamiento
+- `workout-service`: gestión de rutinas, ejercicios, series y sesiones de entrenamiento
 - `analytics-service`: cálculo de progresión de fuerza (consume eventos de workouts vía Kafka) — pendiente
 - `gateway`: API Gateway (Spring Cloud Gateway) — pendiente
 - Cada microservicio tiene su propia base de datos (database per service)
 
 ### Modelo actual (workout-service)
+**Planificación (definición de rutinas):**
 - `ProgramEntity` → programa de entrenamiento (nombre, descripción, active). Solo puede haber uno activo a la vez.
 - `RoutineEntity` → un día de rutina (nombre, día de la semana, descripción). Pertenece a un Program (nullable).
 - `ExerciseTemplateEntity` → catálogo de ejercicios disponibles (nombre, grupo muscular, imageUrl, videoUrl). Independiente de cualquier rutina; se reutiliza en varias.
 - `RoutineExerciseEntity` → asignación de un ejercicio del catálogo a una rutina concreta (orden, notas, lista de series). Es la entidad "puente" entre Routine y ExerciseTemplate.
-- `ExerciseSetEntity` → serie individual (número, peso, repeticiones, RPE). Pertenece a un RoutineExercise.
+- `ExerciseSetEntity` → serie planificada (numberSet, weightKg, reps, RPE). Pertenece a un RoutineExercise.
 
-Jerarquía completa:
+**Registro de sesiones (ejecución real):**
+- `WorkoutSessionEntity` → sesión de entrenamiento realizada (fecha, nombre de rutina, notas, createdAt).
+- `LoggedExerciseEntity` → ejercicio ejecutado en una sesión (orden, notas). Referencia a ExerciseTemplate.
+- `LoggedSetEntity` → serie ejecutada (weightKg, reps, RPE). Pertenece a un LoggedExercise.
+
+Jerarquías completas:
 ```
 Program 1──N Routine 1──N RoutineExercise ──→ ExerciseTemplate
                                     │
                                     └──N ExerciseSet
+
+WorkoutSession 1──N LoggedExercise ──→ ExerciseTemplate
+                           │
+                           └──N LoggedSet
 ```
 Todas las relaciones padre→hijo usan `cascade ALL, orphanRemoval`.
 
@@ -59,8 +70,15 @@ Este es un proyecto de aprendizaje, así que:
   Incluir siempre `toResponseList(List<Entity>)` para mapeo de listas — MapStruct
   reutiliza el `toResponse()` unitario internamente
 - Services: interfaz + implementación (ej. RoutineService → RoutineServiceImpl)
+- Validaciones de negocio en clases dedicadas bajo `validation/` (ej. `RoutineValidator`, `WorkoutSessionValidator`)
 - Nombres de tests: `should_doX_when_Y()`
 - Commits en español, formato: `tipo: descripción breve` (feat, fix, refactor, docs)
+- Git Flow: ramas de feature desde `main`, PR para mergear — nunca push directo a `main`
+
+## Migraciones Flyway
+- Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
+- Nunca modificar un script ya aplicado; crear uno nuevo que corrija el anterior
+- Migraciones actuales hasta V8 (V8 elimina la columna `set_number` de `exercise_sets`)
 
 ## Documentación OpenAPI (Swagger)
 - Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.2.0, compatible con Spring Boot 4)
@@ -88,7 +106,18 @@ Este es un proyecto de aprendizaje, así que:
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:
   - `EntityNotFoundException` → entidad no encontrada (404)
   - `BusinessValidationException` → regla de negocio violada (400/422)
+  - `ConflictException` → conflicto de estado (409, ej. activar un programa cuando ya hay uno activo)
 - `GlobalExceptionHandler` (`config/`) centraliza el mapeo de excepciones a respuestas HTTP con `ErrorResponse`.
+
+## Qué revisar en un PR
+Lista de checks para cualquier PR (lo usa también la revisión automática de Claude en CI):
+
+- **Tests**: nombres en formato `should_X_when_Y()`, cubren el happy path y al menos un caso de error
+- **Transacciones**: métodos de solo lectura llevan `@Transactional(readOnly = true)`
+- **DTOs**: ninguna entidad JPA se expone directamente en el API; todo pasa por records
+- **Swagger**: todo endpoint nuevo tiene `@Operation` y al menos un `@ApiResponse`
+- **Flyway**: si se modifica una entidad que cambia el esquema, acompaña un script `VN__...sql`
+- **Secrets**: ningún valor hardcodeado de credenciales, URLs de producción ni tokens en código
 
 ## Documentación
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto
