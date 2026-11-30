@@ -1,0 +1,42 @@
+name: Claude PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# Si se hacen dos pushes seguidos al mismo PR, cancela la revisión anterior
+# para no gastar cuota dos veces.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # No revisar PRs en borrador ni los de Dependabot (sus PRs no reciben secretos y fallarían)
+    if: github.event.pull_request.draft == false && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_args: "--max-turns 5"
+          prompt: |
+            Revisa este PR siguiendo las convenciones del CLAUDE.md del proyecto.
+
+            Comprueba específicamente:
+            1. **Tests**: los nombres siguen el formato `should_X_when_Y()`, cubren el happy path y al menos un caso de error.
+            2. **Transacciones**: los métodos de solo lectura tienen `@Transactional(readOnly = true)`.
+            3. **DTOs**: ninguna entidad JPA se expone directamente en el API; todo pasa por records de Java.
+            4. **Swagger**: todo endpoint nuevo tiene `@Operation(summary = "...")` y al menos un `@ApiResponse`.
+            5. **Flyway**: si se modifica una entidad que cambia el esquema, acompaña un script `VN__...sql` en `db/migration/`. Nunca se modifica un script ya aplicado (actualmente el último es V8).
+            6. **Secrets**: ningún valor hardcodeado de credenciales, URLs de producción ni tokens en el código.
+
+            Si algo no cumple alguno de estos puntos, indica el archivo y la línea concreta.
+            Si el PR está bien en todos los puntos, dilo también.
+            Sé directo y conciso. No repitas el diff; comenta solo lo que necesita atención.
