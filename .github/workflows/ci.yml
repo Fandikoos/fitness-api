@@ -1,5 +1,8 @@
 name: CI - Build and Test
 
+permissions:
+  contents: read
+
 # Triggers: se ejecuta en cada PR contra main (para revisar antes de mergear)
 # y en cada push directo a main (para detectar roturas tras el merge).
 on:
