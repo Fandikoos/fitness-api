@@ -32,6 +32,9 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - `LoggedExerciseEntity` → ejercicio ejecutado en una sesión (orden, notas). Referencia a ExerciseTemplate.
 - `LoggedSetEntity` → serie ejecutada (weightKg, reps, RPE). Pertenece a un LoggedExercise.
 
+**Usuarios y seguridad:**
+- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Autenticación con HTTP Basic (ver `docs/spring-security.md`). Programas y sesiones aún no tienen dueño.
+
 Jerarquías completas:
 ```
 Program 1──N Routine 1──N RoutineExercise ──→ ExerciseTemplate
@@ -78,7 +81,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Migraciones Flyway
 - Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
 - Nunca modificar un script ya aplicado; crear uno nuevo que corrija el anterior
-- Migraciones actuales hasta V8 (V8 elimina la columna `set_number` de `exercise_sets`)
+- Migraciones actuales hasta V9 (V9 crea la tabla `users` para Spring Security)
 
 ## Documentación OpenAPI (Swagger)
 - Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.2.0, compatible con Spring Boot 4)
@@ -125,3 +128,4 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades
+- `docs/spring-security.md`: cadena de filtros, HTTP Basic, registro, BCrypt/DelegatingPasswordEncoder, CORS y tests de seguridad
