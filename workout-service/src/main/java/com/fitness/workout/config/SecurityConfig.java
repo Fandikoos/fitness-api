@@ -2,6 +2,7 @@ package com.fitness.workout.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -10,6 +11,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 /**
  * Configuración central de Spring Security.
@@ -52,10 +54,15 @@ public class SecurityConfig {
                 // así el preflight OPTIONS (que el navegador envía sin credenciales) no recibe un 401.
                 .cors(Customizer.withDefaults())
 
-                // CSRF protege a las apps que se autentican con cookies, porque el navegador
-                // las envía solo. Aquí las credenciales van en la cabecera Authorization, que el
-                // navegador NO añade por su cuenta, así que el ataque no aplica. Si algún día el
-                // token se guarda en una cookie, hay que volver a activarlo.
+                // CSRF explota credenciales que el navegador adjunta SOLO (cookies, o credenciales
+                // Basic que el usuario escribió en la ventana nativa del navegador). Aquí ninguna
+                // de las dos existe: no hay cookies (STATELESS) y el 401 no lleva WWW-Authenticate
+                // (ver httpBasic más abajo), así que el navegador nunca muestra su ventana ni
+                // guarda credenciales. La cabecera Authorization solo la pone el frontend a mano,
+                // y una web maliciosa no puede hacer eso. Si algún día el token se guarda en una
+                // cookie, hay que volver a activarlo.
+                // CodeQL marca este disable() siempre (java/spring-disabled-csrf-protection):
+                // es un falso positivo revisado y descartado en GitHub con esta justificación.
                 .csrf(AbstractHttpConfigurer::disable)
 
                 // STATELESS: no se crea HttpSession ni cookie JSESSIONID. Cada petición se
@@ -72,9 +79,17 @@ public class SecurityConfig {
 
                 // Activa el BasicAuthenticationFilter: lee "Authorization: Basic base64(email:pass)"
                 // y delega en DaoAuthenticationProvider → UserDetailsServiceImpl + PasswordEncoder.
-                // Si faltan las credenciales o son incorrectas, responde 401 con la cabecera
-                // WWW-Authenticate: Basic.
-                .httpBasic(Customizer.withDefaults())
+                //
+                // AuthenticationEntryPoint = quién escribe la respuesta cuando hay que autenticarse.
+                // El de por defecto (BasicAuthenticationEntryPoint) añade "WWW-Authenticate: Basic",
+                // y esa cabecera hace que el navegador muestre su ventana de login y luego REENVÍE
+                // esas credenciales solo en cada petición (como una cookie → riesgo de CSRF).
+                // HttpStatusEntryPoint responde un 401 "pelado", sin esa cabecera: el navegador
+                // no interviene y solo el frontend (Angular, Swagger) envía las credenciales.
+                // Este entry point se usa en los dos caminos del 401: credenciales incorrectas
+                // (dentro del propio filtro) y petición sin credenciales (ExceptionTranslationFilter).
+                .httpBasic(basic -> basic
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .build();
     }
 

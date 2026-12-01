@@ -50,13 +50,30 @@ ni cookie `JSESSIONID`). Cada petición se autentica por sí sola con su cabecer
 
 ### CSRF (y por qué está desactivado)
 
-CSRF (Cross-Site Request Forgery) explota que **el navegador envía las cookies automáticamente**:
-una web maliciosa hace un `POST` a tu API y el navegador adjunta tu cookie de sesión.
+CSRF (Cross-Site Request Forgery) explota credenciales que **el navegador adjunta automáticamente**:
+una web maliciosa hace un `POST` a tu API y el navegador añade tus credenciales sin que tú lo sepas.
 
-Aquí las credenciales van en la cabecera `Authorization`, que el navegador **nunca** añade
-por su cuenta (la pone el código del frontend explícitamente). Sin cookies, el ataque no aplica.
+El navegador adjunta solo dos tipos de credenciales:
+1. **Cookies** (la sesión `JSESSIONID`, o un token guardado en cookie).
+2. **Credenciales Basic** que el usuario escribió en la **ventana nativa de login** del navegador.
+   Esa ventana aparece cuando el servidor responde 401 con la cabecera `WWW-Authenticate: Basic`.
+   A partir de ahí el navegador las guarda y las **reenvía solo** en cada petición a ese origen, igual que una cookie.
 
-> ⚠️ Si algún día el token se guarda en una **cookie**, hay que volver a activar CSRF.
+Aquí no se da ninguno de los dos casos:
+- No hay cookies (`STATELESS`).
+- El 401 se responde **sin** `WWW-Authenticate` (`HttpStatusEntryPoint`, ver sección 3), así que el navegador
+  nunca muestra su ventana ni guarda credenciales.
+
+La cabecera `Authorization` solo la pone el código del frontend (Angular, Swagger) **explícitamente**, y una
+web maliciosa no puede hacerlo por ti. Por eso CSRF se puede desactivar.
+
+> ⚠️ **Las dos condiciones van juntas.** Si se vuelve al `BasicAuthenticationEntryPoint` por defecto
+> (con `WWW-Authenticate`) o el token se guarda en una **cookie**, hay que volver a activar CSRF.
+
+> 🔎 **CodeQL** (`java/spring-disabled-csrf-protection`) marca **cualquier** `csrf().disable()`, sin mirar
+> cómo se autentica la app. En este proyecto es un falso positivo revisado y descartado en GitHub con esta justificación.
+> Ojo: el primer comentario del código decía que el navegador "nunca" añade `Authorization` por su cuenta, y era
+> **falso con HTTP Basic** (por la ventana nativa). El aviso de CodeQL sirvió para detectarlo y corregirlo.
 
 ### CORS y el preflight
 
@@ -170,14 +187,32 @@ Petición HTTP ──► Tomcat ──► DelegatingFilterProxy ──► Filter
 ```java
 http
     .cors(Customizer.withDefaults())       // 1. CorsFilter con el bean de CorsConfig
-    .csrf(AbstractHttpConfigurer::disable) // 2. sin cookies → CSRF no aplica
+    .csrf(AbstractHttpConfigurer::disable) // 2. sin cookies ni ventana Basic → CSRF no aplica
     .sessionManagement(s -> s.sessionCreationPolicy(STATELESS)) // 3. sin sesión
     .authorizeHttpRequests(auth -> auth    // 4. reglas, gana la PRIMERA que encaja
         .requestMatchers(PUBLIC_PATHS).permitAll()
         .anyRequest().authenticated())     //    anyRequest() SIEMPRE al final
-    .httpBasic(Customizer.withDefaults())  // 5. activa BasicAuthenticationFilter
+    .httpBasic(basic -> basic              // 5. activa BasicAuthenticationFilter
+        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
     .build();
 ```
+
+### El `AuthenticationEntryPoint`: por qué el 401 va "pelado"
+
+El **entry point** es la pieza que escribe la respuesta cuando hace falta autenticarse.
+
+| Entry point | Respuesta | Efecto en el navegador |
+|---|---|---|
+| `BasicAuthenticationEntryPoint` (por defecto) | 401 + `WWW-Authenticate: Basic realm="Realm"` | Muestra su **ventana nativa de login**, guarda las credenciales y las reenvía solo → riesgo de CSRF |
+| `HttpStatusEntryPoint(UNAUTHORIZED)` (**el nuestro**) | 401 sin cabeceras ni cuerpo | No hace nada. El frontend decide qué hacer (mostrar su formulario de login) |
+
+Configurándolo en `httpBasic()` se aplica en los **dos caminos** del 401 (verificado en
+`HttpBasicConfigurer` de Spring Security 7.1.3):
+- **Credenciales incorrectas**: lo usa el propio `BasicAuthenticationFilter`.
+- **Petición sin credenciales**: `httpBasic()` también lo registra como entry point del `ExceptionTranslationFilter`.
+
+Es la forma habitual de usar Basic desde una SPA: además de cerrar la puerta a CSRF, evita que
+la ventana del navegador aparezca encima de la app de Angular o de Swagger UI.
 
 ### Rutas públicas (`PUBLIC_PATHS`)
 
@@ -214,7 +249,7 @@ DaoAuthenticationProvider
   │             lee "{bcrypt}" → BCryptPasswordEncoder.matches(...)
   ▼
   ✅ OK → token autenticado guardado en el SecurityContextHolder
-  ❌ KO → BadCredentialsException → 401 + WWW-Authenticate: Basic
+  ❌ KO → BadCredentialsException → 401 (sin WWW-Authenticate, ver sección 3)
   ▼
 AuthorizationFilter
   │ 6. ¿La ruta exige autenticación? Sí, y el usuario lo está → pasa
@@ -381,8 +416,8 @@ añade como requisito global. Resultado:
 
 | Situación | Código | Quién responde |
 |---|---|---|
-| Sin cabecera `Authorization` en ruta protegida | **401** + `WWW-Authenticate: Basic` | `ExceptionTranslationFilter` → `BasicAuthenticationEntryPoint` |
-| Email inexistente o contraseña incorrecta | **401** (el mismo) | `BasicAuthenticationFilter` |
+| Sin cabecera `Authorization` en ruta protegida | **401** (sin cuerpo ni `WWW-Authenticate`) | `ExceptionTranslationFilter` → `HttpStatusEntryPoint` |
+| Email inexistente o contraseña incorrecta | **401** (el mismo) | `BasicAuthenticationFilter` → `HttpStatusEntryPoint` |
 | Autenticado pero sin permiso (cuando haya roles) | **403** | `ExceptionTranslationFilter` → `AccessDeniedHandler` |
 | Registro con datos inválidos | **400** | `GlobalExceptionHandler` |
 | Registro con email existente | **409** | `GlobalExceptionHandler` |
@@ -392,17 +427,22 @@ añade como requisito global. Resultado:
 > se entera. Para unificarlos habría que implementar un `AuthenticationEntryPoint` y un
 > `AccessDeniedHandler` propios. Pendiente para cuando llegue JWT.
 
-### La ventana de login del navegador
+### La ventana de login del navegador (y por qué la desactivamos)
 
-El 401 incluye `WWW-Authenticate: Basic`. Cuando el navegador ve esa cabecera, muestra su
-**popup nativo de usuario/contraseña**. Después reenvía esas credenciales automáticamente
-mientras la pestaña siga abierta.
+Con el entry point por defecto, el 401 incluye `WWW-Authenticate: Basic`. Al ver esa cabecera el
+navegador muestra su **ventana nativa de usuario/contraseña** y después **reenvía esas credenciales
+automáticamente** en cada petición a ese origen, hasta que se cierra el navegador. Eso es justo lo que
+permite un ataque CSRF (sección 1).
 
-**Pregunta de la tarjeta: ¿por qué con `STATELESS` el navegador vuelve a pedir la
-contraseña al recargar Swagger?** Swagger guarda lo introducido en "Authorize" solo en la
-memoria de la página: al recargar se pierde. Como el servidor no tiene sesión (no hay
-`JSESSIONID` que lo recuerde), la siguiente petición llega sin credenciales → 401 → se
-pide de nuevo. Con sesión (`STATEFUL`) la cookie mantendría al usuario autenticado.
+Por eso usamos `HttpStatusEntryPoint`: el 401 sale sin esa cabecera y la ventana **no aparece nunca**.
+Si abres `http://localhost:8080/api/workout-service/programs` directamente en el navegador, verás un 401
+en blanco en vez de la ventana de login: es lo esperado.
+
+**Pregunta de la tarjeta: ¿por qué con `STATELESS` hay que volver a autenticarse al recargar
+Swagger?** Swagger guarda lo introducido en "Authorize" solo en la memoria de la página: al recargar
+se pierde. Como el servidor no tiene sesión (no hay `JSESSIONID` que lo recuerde), la siguiente
+petición llega sin credenciales → 401 → hay que pulsar Authorize otra vez. Con sesión (`STATEFUL`)
+la cookie mantendría al usuario autenticado.
 
 ---
 
@@ -507,7 +547,7 @@ chain.doFilter(request, response);                                             /
   1. `AnonymousAuthenticationFilter` mete un usuario "anónimo" en el contexto.
   2. `AuthorizationFilter` ve que la ruta exige `authenticated()` y el usuario es anónimo → lanza `AccessDeniedException`.
   3. `ExceptionTranslationFilter` la captura, ve que el usuario es anónimo y, en vez de un 403,
-     la convierte en `InsufficientAuthenticationException` → llama al `BasicAuthenticationEntryPoint` → **401**.
+     la convierte en `InsufficientAuthenticationException` → llama a nuestro `HttpStatusEntryPoint` → **401**.
   
   👉 Por eso un anónimo recibe **401** (no sé quién eres) y no 403: Spring distingue "no autenticado" de "sin permiso".
 - **(c)** `authenticationIsRequired` evita reautenticar si ya hay un usuario autenticado con ese nombre
@@ -517,8 +557,9 @@ chain.doFilter(request, response);                                             /
 - **(e) Éxito**: guarda el resultado en el `SecurityContextHolder` (ligado al hilo de la petición).
   Desde aquí cualquier capa puede saber quién es el usuario.
 - **(f) Fallo** (contraseña mala o usuario inexistente): el **propio filtro** responde el 401
-  llamando a `BasicAuthenticationEntryPoint.commence`, que pone la cabecera `WWW-Authenticate: Basic realm="Realm"`
-  y hace `sendError(401)`. Hace `return`: **la petición nunca llega al controller** ni a los demás filtros.
+  llamando a `authenticationEntryPoint.commence`. En nuestro caso es el `HttpStatusEntryPoint`, que solo pone
+  el status 401 (el `BasicAuthenticationEntryPoint` por defecto añadiría además `WWW-Authenticate: Basic realm="Realm"`).
+  Hace `return`: **la petición nunca llega al controller** ni a los demás filtros.
 - **(g)** La petición continúa hacia `AuthorizationFilter` y, si pasa, al `DispatcherServlet`.
 
 ### Breakpoint 2 — `UserDetailsServiceImpl.loadUserByUsername` (nuestro código)
@@ -617,7 +658,7 @@ UsernamePasswordAuthenticationToken
 
 1. Breakpoint 1 → 2 → 3: llega hasta `additionalAuthenticationChecks`, y `matches` devuelve `false`.
 2. Se lanza `BadCredentialsException` y sube por la pila: `ProviderManager` → `BasicAuthenticationFilter`.
-3. En el `catch` de `doFilterInternal`: `clearContext()` → `BasicAuthenticationEntryPoint.commence` → **401**.
+3. En el `catch` de `doFilterInternal`: `clearContext()` → `HttpStatusEntryPoint.commence` → **401**.
 4. `return`: **el breakpoint 4 (controller) nunca se alcanza.** Tampoco se ejecutan `AuthorizationFilter`
    ni el `ExceptionTranslationFilter`: el 401 lo pone directamente el filtro de Basic.
 
@@ -625,13 +666,14 @@ UsernamePasswordAuthenticationToken
 
 | Caso | Dónde se decide | Quién escribe el 401 |
 |---|---|---|
-| Sin cabecera `Authorization` | `AuthorizationFilter` (usuario anónimo) | `ExceptionTranslationFilter` → `BasicAuthenticationEntryPoint` |
-| Contraseña incorrecta | `DaoAuthenticationProvider.additionalAuthenticationChecks` | `BasicAuthenticationFilter` → `BasicAuthenticationEntryPoint` |
-| Usuario inexistente | `UserDetailsServiceImpl` → convertido en `BadCredentialsException` | `BasicAuthenticationFilter` → `BasicAuthenticationEntryPoint` |
-| Cabecera mal formada (Base64 inválido, sin `:`) | `BasicAuthenticationConverter` | `BasicAuthenticationFilter` → `BasicAuthenticationEntryPoint` |
+| Sin cabecera `Authorization` | `AuthorizationFilter` (usuario anónimo) | `ExceptionTranslationFilter` → `HttpStatusEntryPoint` |
+| Contraseña incorrecta | `DaoAuthenticationProvider.additionalAuthenticationChecks` | `BasicAuthenticationFilter` → `HttpStatusEntryPoint` |
+| Usuario inexistente | `UserDetailsServiceImpl` → convertido en `BadCredentialsException` | `BasicAuthenticationFilter` → `HttpStatusEntryPoint` |
+| Cabecera mal formada (Base64 inválido, sin `:`) | `BasicAuthenticationConverter` | `BasicAuthenticationFilter` → `HttpStatusEntryPoint` |
 
-En todos los casos el `BasicAuthenticationEntryPoint` es quien escribe la respuesta. Por eso, para que los
-401 tengan el formato `ErrorResponse`, basta con sustituir **esa** pieza por un `AuthenticationEntryPoint` propio.
+En todos los casos el **entry point** configurado en `httpBasic()` es quien escribe la respuesta. Por eso, para que
+los 401 tengan el formato `ErrorResponse`, basta con sustituir **esa** pieza (hoy `HttpStatusEntryPoint`) por un
+`AuthenticationEntryPoint` propio que escriba el JSON (y que tampoco añada `WWW-Authenticate`).
 
 ---
 

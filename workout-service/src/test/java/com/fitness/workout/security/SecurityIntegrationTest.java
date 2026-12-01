@@ -65,8 +65,9 @@ class SecurityIntegrationTest {
     void should_return401_when_requestHasNoCredentials() throws Exception {
         mockMvc.perform(get(PROGRAMS_URL))
                 .andExpect(status().isUnauthorized())
-                // Esta cabecera es la que hace que el navegador muestre su popup de login.
-                .andExpect(header().exists(HttpHeaders.WWW_AUTHENTICATE));
+                // Sin WWW-Authenticate el navegador no muestra su ventana de login ni guarda
+                // credenciales que luego reenviaría solo (lo que permitiría CSRF).
+                .andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
     }
 
     // @WithMockUser mete un usuario ya autenticado en el SecurityContext, saltándose el
@@ -100,7 +101,10 @@ class SecurityIntegrationTest {
         register("dani@a.com", "12345678");
 
         mockMvc.perform(get(PROGRAMS_URL).with(httpBasic("dani@a.com", "incorrecta")))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                // Este 401 lo escribe el propio BasicAuthenticationFilter (otro camino distinto
+                // al de "sin credenciales"): también debe salir sin WWW-Authenticate.
+                .andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
     }
 
     @Test
