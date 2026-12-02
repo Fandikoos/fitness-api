@@ -1,112 +1,103 @@
 package com.fitness.workout.config;
 
+import com.fitness.workout.security.JsonAccessDeniedHandler;
+import com.fitness.workout.security.JsonAuthenticationEntryPoint;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 /**
- * Configuración central de Spring Security.
+ * Configuración central de Spring Security: QUÉ rutas se protegen y con qué filtros.
+ * El CÓMO de los tokens (firma, validación, roles) está en JwtConfig.
  *
- * @EnableWebSecurity activa la configuración web de Spring Security y nos permite
- * definir nuestra propia SecurityFilterChain. Al declararla como @Bean, Spring Boot
- * deja de aplicar la cadena por defecto (que protegía todo y activaba el form login).
+ * @EnableWebSecurity + nuestra SecurityFilterChain como @Bean sustituyen a la cadena por
+ * defecto de Spring Boot (que protegía todo con form login).
+ *
+ * Guía completa: docs/spring-security.md (§ 3 la cadena, § 4 errores 401/403).
  */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
-    // Rutas que no requieren autenticación. Se definen aparte para que se lea
-    // de un vistazo qué está abierto al público.
     private static final String[] PUBLIC_PATHS = {
-            // Registro: si exigiera login, nadie podría registrarse.
+            // Registro y login: sin ellos nadie podría conseguir un token.
             ApiConfig.API_BASE_URL + "auth/**",
-            // Documentación OpenAPI y Swagger UI.
             "/swagger-ui.html",
             "/swagger-ui/**",
             "/v3/api-docs/**",
-            // Health check (lo usan Docker o un balanceador para saber si el servicio está vivo).
             "/actuator/health",
-            // Cuando algo falla sin pasar por GlobalExceptionHandler, Spring reenvía la petición
-            // internamente a /error. Si /error estuviera protegido, el cliente vería un 401
-            // en vez del error real, y eso confunde mucho al depurar.
+            // Spring reenvía aquí los errores no controlados; protegido, un 401 taparía el error real.
             "/error"
     };
 
-    /**
-     * La cadena de filtros que atraviesa cada petición antes de llegar al controller.
-     *
-     * Petición → CorsFilter → BasicAuthenticationFilter → AuthorizationFilter → Controller
-     */
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                   JsonAuthenticationEntryPoint authenticationEntryPoint,
+                                                   JsonAccessDeniedHandler accessDeniedHandler) throws Exception {
         return http
-                // Activa el CorsFilter dentro de la cadena de seguridad. Usa el bean
-                // CorsConfigurationSource definido en CorsConfig. Va ANTES de la autenticación,
-                // así el preflight OPTIONS (que el navegador envía sin credenciales) no recibe un 401.
+                // CorsFilter al principio: el preflight OPTIONS llega sin token y no debe recibir un 401.
                 .cors(Customizer.withDefaults())
 
-                // CSRF explota credenciales que el navegador adjunta SOLO (cookies, o credenciales
-                // Basic que el usuario escribió en la ventana nativa del navegador). Aquí ninguna
-                // de las dos existe: no hay cookies (STATELESS) y el 401 no lleva WWW-Authenticate
-                // (ver httpBasic más abajo), así que el navegador nunca muestra su ventana ni
-                // guarda credenciales. La cabecera Authorization solo la pone el frontend a mano,
-                // y una web maliciosa no puede hacer eso. Si algún día el token se guarda en una
-                // cookie, hay que volver a activarlo.
-                // CodeQL marca este disable() siempre (java/spring-disabled-csrf-protection):
-                // es un falso positivo revisado y descartado en GitHub con esta justificación.
+                // CSRF solo explota credenciales que el navegador adjunta solo (cookies o HTTP Basic).
+                // Aquí no hay ninguna: STATELESS y el JWT va en "Authorization: Bearer", que solo pone
+                // el frontend a mano. Si el token pasa algún día a una cookie, hay que reactivarlo.
+                // CodeQL (java/spring-disabled-csrf-protection) lo marca siempre: falso positivo
+                // revisado y descartado en GitHub. Detalle: docs/spring-security.md § 1.
                 .csrf(AbstractHttpConfigurer::disable)
 
-                // STATELESS: no se crea HttpSession ni cookie JSESSIONID. Cada petición se
-                // autentica por sí sola con su cabecera. Es lo propio de una API REST y lo que
-                // necesitaremos con JWT.
+                // Sin HttpSession ni JSESSIONID: cada petición se autentica con su propio JWT.
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 
-                // Reglas de autorización. Se evalúan en orden y gana la primera que encaja,
-                // por eso anyRequest() va siempre al final.
+                // Gana la primera regla que encaja, por eso anyRequest() va al final.
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
-                        // Todo lo demás exige estar autenticado (sin importar el rol, de momento).
                         .anyRequest().authenticated())
 
-                // Activa el BasicAuthenticationFilter: lee "Authorization: Basic base64(email:pass)"
-                // y delega en DaoAuthenticationProvider → UserDetailsServiceImpl + PasswordEncoder.
-                //
-                // AuthenticationEntryPoint = quién escribe la respuesta cuando hay que autenticarse.
-                // El de por defecto (BasicAuthenticationEntryPoint) añade "WWW-Authenticate: Basic",
-                // y esa cabecera hace que el navegador muestre su ventana de login y luego REENVÍE
-                // esas credenciales solo en cada petición (como una cookie → riesgo de CSRF).
-                // HttpStatusEntryPoint responde un 401 "pelado", sin esa cabecera: el navegador
-                // no interviene y solo el frontend (Angular, Swagger) envía las credenciales.
-                // Este entry point se usa en los dos caminos del 401: credenciales incorrectas
-                // (dentro del propio filtro) y petición sin credenciales (ExceptionTranslationFilter).
-                .httpBasic(basic -> basic
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                // Valida "Authorization: Bearer <jwt>" con los beans de JwtConfig (decoder + converter).
+                // Este entry point cubre el 401 de token inválido (firma, caducado, mal formado).
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(Customizer.withDefaults())
+                        .authenticationEntryPoint(authenticationEntryPoint))
+
+                // Este cubre el 401 sin token y el 403 sin rol. Hay que configurar el entry point en los
+                // dos sitios porque son dos caminos distintos: docs/spring-security.md § 4.
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(authenticationEntryPoint)
+                        .accessDeniedHandler(accessDeniedHandler))
                 .build();
     }
 
     /**
-     * Encoder de contraseñas usado en el registro (encode) y en el login (matches).
-     *
-     * DelegatingPasswordEncoder guarda el algoritmo como prefijo del hash
-     * ("{bcrypt}$2a$10$..."). Al comprobar, lee el prefijo y delega en el encoder
-     * correspondiente. Así se puede cambiar el algoritmo por defecto en el futuro
-     * (ej. a Argon2) sin invalidar los hashes ya guardados.
-     *
-     * Al exponerlo como @Bean, Spring Security lo detecta y lo usa automáticamente
-     * para verificar las credenciales de HTTP Basic, y además podemos inyectarlo
-     * en AuthServiceImpl para hashear en el registro: un único encoder para ambos.
+     * Hashea en el registro (encode) y comprueba en el login (matches).
+     * Delegating guarda el algoritmo como prefijo ("{bcrypt}...") para poder cambiarlo en el
+     * futuro (ej. Argon2) sin invalidar los hashes existentes. Ver docs/spring-security.md § 6.
      */
     @Bean
     public PasswordEncoder passwordEncoder() {
         return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+    }
+
+    /**
+     * Comprueba email + contraseña en AuthServiceImpl.login(). Spring no lo publica como bean
+     * por defecto y necesitamos llamarlo nosotros. Solo se usa en el login: el resto de
+     * peticiones se autentican con el JWT. Ver docs/spring-security.md § 9.
+     */
+    @Bean
+    public AuthenticationManager authenticationManager(UserDetailsService userDetailsService,
+                                                       PasswordEncoder passwordEncoder) {
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(userDetailsService);
+        provider.setPasswordEncoder(passwordEncoder);
+        return new ProviderManager(provider);
     }
 }

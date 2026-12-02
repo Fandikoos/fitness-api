@@ -11,19 +11,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Puente entre Spring Security y nuestra tabla de usuarios.
+ * Puente entre Spring Security y nuestra tabla de usuarios. Solo interviene en el login:
+ * ENCUENTRA al usuario por email; la contraseña la compara DaoAuthenticationProvider.
+ * Recorrido completo: docs/spring-security.md § 9.
  *
- * Durante el login (HTTP Basic), DaoAuthenticationProvider llama a loadUserByUsername()
- * con el "username" de la cabecera Authorization (en nuestro caso, el email) y después
- * compara la contraseña con PasswordEncoder.matches() contra getPassword() del resultado.
- * Esta clase solo se encarga de ENCONTRAR al usuario; la comprobación de la contraseña
- * la hace Spring.
- *
- * Al existir un bean UserDetailsService, Spring Boot deja de crear el usuario en memoria
- * por defecto (el "user" con contraseña generada que salía en el log).
- *
- * Vive en el paquete security/ y no en service/ porque es una pieza de integración con
- * el framework, no lógica de negocio que expongan los controllers.
+ * Al existir este bean, Spring Boot deja de crear el usuario en memoria por defecto.
+ * Está en security/ y no en service/ porque integra con el framework, no es lógica de negocio.
  */
 @Service
 @AllArgsConstructor
@@ -38,9 +31,8 @@ public class UserDetailsServiceImpl implements UserDetailsService {
         // Misma normalización que en el registro: "Dani@A.com" encuentra a "dani@a.com".
         String email = EmailUtils.normalize(username);
 
-        // UsernameNotFoundException NO llega al cliente con este mensaje: Spring la convierte
-        // en un 401 genérico (igual que una contraseña incorrecta) para no revelar qué
-        // emails existen. El mensaje solo sirve para depurar.
+        // Spring la convierte en BadCredentialsException (mismo 401 que contraseña incorrecta):
+        // este mensaje nunca llega al cliente, solo sirve para depurar.
         return userRepository.findByEmail(email)
                 .map(SecurityUser::new)
                 .orElseThrow(() -> new UsernameNotFoundException("Usuario no encontrado"));

@@ -1,6 +1,7 @@
 package com.fitness.workout.security;
 
 import com.fitness.workout.entity.UserEntity;
+import com.fitness.workout.enums.Role;
 import org.jspecify.annotations.NonNull;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -52,9 +53,16 @@ public class SecurityUser implements UserDetails {
         return List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().name()));
     }
 
-    // Id del usuario autenticado. Hará falta en "Asociar programas y sesiones a cada usuario"
-    // para saber de quién son los datos, sin tener que volver a consultar la BD por email.
+    // Id del usuario. Solo se usa en el login, para meterlo en el claim "sub" del JWT.
+    // En el resto de peticiones el usuario autenticado ya no es un SecurityUser sino el
+    // propio token: su id se lee con authentication.getName() (= sub).
     public Long getId() {
         return user.getId();
+    }
+
+    // Rol "limpio" (USER/ADMIN, sin el prefijo ROLE_). Es lo que se mete en el claim "roles"
+    // del JWT; al validar el token, el converter de SecurityConfig le volverá a poner ROLE_.
+    public Role getRole() {
+        return user.getRole();
     }
 }

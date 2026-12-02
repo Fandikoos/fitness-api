@@ -1,6 +1,8 @@
 package com.fitness.workout.controller;
 
 import com.fitness.workout.config.ApiConfig;
+import com.fitness.workout.dto.LoginRequest;
+import com.fitness.workout.dto.LoginResponse;
 import com.fitness.workout.dto.RegisterRequest;
 import com.fitness.workout.dto.UserResponse;
 import com.fitness.workout.service.AuthService;
@@ -20,12 +22,9 @@ import org.springframework.web.bind.annotation.RestController;
  * Controller REST de autenticación.
  *
  * Sus rutas (/api/workout-service/auth/**) son públicas en SecurityConfig: para
- * registrarse no se puede exigir estar ya autenticado.
- *
- * No hay endpoint de login: con HTTP Basic el cliente manda las credenciales en cada
- * petición y las valida la cadena de filtros, sin pasar por ningún controller.
+ * registrarse o hacer login no se puede exigir estar ya autenticado.
  */
-@Tag(name = "Auth", description = "Registro de usuarios")
+@Tag(name = "Auth", description = "Registro de usuarios y login con JWT")
 @RestController
 @RequestMapping(ApiConfig.API_BASE_URL + "auth")
 public class AuthController {
@@ -49,5 +48,17 @@ public class AuthController {
     public ResponseEntity<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
         UserResponse response = authService.register(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    // 200 y no 201: el login no crea ningún recurso en la BD, solo emite un token.
+    @Operation(summary = "Iniciar sesión y obtener un JWT",
+            description = "Devuelve un accessToken para enviar en Authorization: Bearer <token>.")
+    @ApiResponse(responseCode = "200", description = "Credenciales correctas, token emitido")
+    @ApiResponse(responseCode = "400", description = "Falta el email o la contraseña")
+    @ApiResponse(responseCode = "401", description = "Email o contraseña incorrectos")
+    @SecurityRequirements
+    @PostMapping("/login")
+    public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
+        return ResponseEntity.ok(authService.login(request));
     }
 }

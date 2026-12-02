@@ -1,17 +1,25 @@
 package com.fitness.workout.service.impl;
 
+import com.fitness.workout.dto.LoginRequest;
+import com.fitness.workout.dto.LoginResponse;
 import com.fitness.workout.dto.RegisterRequest;
 import com.fitness.workout.dto.UserResponse;
 import com.fitness.workout.entity.UserEntity;
 import com.fitness.workout.enums.Role;
 import com.fitness.workout.mapper.UserMapper;
 import com.fitness.workout.repository.UserRepository;
+import com.fitness.workout.security.JwtTokenProvider;
+import com.fitness.workout.security.SecurityUser;
 import com.fitness.workout.service.AuthService;
 import com.fitness.workout.util.EmailUtils;
 import com.fitness.workout.validation.UserValidator;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,6 +38,9 @@ public class AuthServiceImpl implements AuthService {
     // El bean definido en SecurityConfig (DelegatingPasswordEncoder). Es el mismo que usa
     // Spring Security para comprobar el login, así encode() y matches() siempre coinciden.
     private final PasswordEncoder passwordEncoder;
+    // El bean de SecurityConfig (ProviderManager + DaoAuthenticationProvider).
+    private final AuthenticationManager authenticationManager;
+    private final JwtTokenProvider jwtTokenProvider;
 
     @Override
     public UserResponse register(RegisterRequest request) {
@@ -50,5 +61,29 @@ public class AuthServiceImpl implements AuthService {
         // Se loguea el id y no el email: evita dejar datos personales en los logs.
         log.info("Usuario registrado con id {}", saved.getId());
         return userMapper.toResponse(saved);
+    }
+
+    // Flujo completo: docs/jwt.md § 6.
+    @Override
+    @Transactional(readOnly = true)
+    public LoginResponse login(LoginRequest request) {
+        // UserDetailsServiceImpl + BCrypt. Si falla lanza BadCredentialsException: no se captura,
+        // la convierte en 401 el GlobalExceptionHandler (igual que ConflictException → 409).
+        Authentication authentication = authenticationManager.authenticate(
+                UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password()));
+
+        // El principal es el SecurityUser que devolvió UserDetailsServiceImpl.
+        SecurityUser user = (SecurityUser) authentication.getPrincipal();
+
+        if (user == null) {
+            // Nunca debería pasar pero por si acaso: si el login es correcto pero el principal es null, algo raro pasa.
+            log.error("Login correcto pero principal null");
+            throw new IllegalStateException("Principal null tras login correcto");
+        }
+
+        Jwt jwt = jwtTokenProvider.generateToken(user);
+
+        log.info("Login correcto del usuario con id {}", user.getId());
+        return new LoginResponse(jwt.getTokenValue(), jwt.getExpiresAt());
     }
 }

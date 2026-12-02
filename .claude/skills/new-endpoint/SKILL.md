@@ -1,6 +1,6 @@
 ---
 name: new-endpoint
-description: Use when creating or modifying a REST endpoint in fitness-api (controller, DTO, service, validator, mapper, or Flyway migration). Covers the full layered pattern: records as DTOs, MapStruct mappers, dedicated validator classes, service interface + impl, OpenAPI annotations, and GlobalExceptionHandler — never try/catch in controllers.
+description: Use when creating or modifying a REST endpoint in fitness-api (controller, DTO, service, validator, mapper, or Flyway migration). Covers the full layered pattern: records as DTOs, MapStruct mappers, dedicated validator classes, service interface + impl, OpenAPI annotations, GlobalExceptionHandler — never try/catch in controllers — and adding the request to the Gym Tracker Postman collection.
 ---
 
 # New Endpoint — fitness-api pattern checklist
@@ -84,3 +84,19 @@ The `GlobalExceptionHandler` maps each to `ErrorResponse`. **Never** add a new `
 
 - Explain the **why**, not the what. Good targets: `@Transactional` usages, `ignore` mappings in MapStruct, cascade decisions, `Optional` patterns, `@Builder.Default` on collections.
 - One short line or a brief Javadoc block is enough. No multi-paragraph comments.
+- Long explanations (flows, diagrams, how the framework works) go to `docs/`; the comment links to the section (e.g. `docs/jwt.md § 6`).
+
+## 10. Postman (colección **Gym Tracker**)
+
+Every new or modified endpoint must be reflected in the Postman collection, so it can be tried by hand.
+
+- **Where:** workspace *My Workspace* (`9cbe50a0-5bf2-4e9e-8f7e-0ea4cb7d5404`) → collection **Gym Tracker** (`30795432-b045e3b1-1303-4443-89bb-fb883075ac1e`). Look it up with `getCollections` if the ids ever change.
+- **Folder:** one folder per controller, named like its `@Tag` (`Auth`, `Programs`, `Routines`, `Exercise Templates`, `Workout Sessions`). Get the folder id with `getCollection` and create the request inside it with `createCollectionRequest` (`folder` param).
+- **New folder (new controller):** there is no "create folder" tool; it requires `putCollection` with the **whole** collection. Fetch it first with `model=full` and resend **every existing item with its `id`** — items sent without `id` are deleted and recreated. Verify afterwards with `getCollection`.
+- **Request format** (same as the existing ones):
+  - Name in English, imperative: `Create Program`, `Find Routine by ID`…
+  - URL with the variable: `{{baseUrl}}/api/workout-service/<resource>` (never `localhost` hardcoded).
+  - `Content-Type: application/json` header and a realistic example body (raw JSON) for POST/PUT, valid against the request record's Bean Validation.
+  - Description with the relevant status codes (same ones as the `@ApiResponse` annotations).
+- **Auth:** the collection sends `Authorization: Bearer {{accessToken}}` (filled by `Auth → Login`). Protected endpoints inherit it — don't set auth on them. Public endpoints (in `PUBLIC_PATHS`) use `auth: noauth`.
+- **Never** put real credentials or tokens in the collection: `{{accessToken}}` stays empty in the stored collection.
