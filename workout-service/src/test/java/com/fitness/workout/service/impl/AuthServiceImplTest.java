@@ -1,5 +1,7 @@
 package com.fitness.workout.service.impl;
 
+import com.fitness.workout.dto.LoginRequest;
+import com.fitness.workout.dto.LoginResponse;
 import com.fitness.workout.dto.RegisterRequest;
 import com.fitness.workout.dto.UserResponse;
 import com.fitness.workout.entity.UserEntity;
@@ -7,6 +9,8 @@ import com.fitness.workout.enums.Role;
 import com.fitness.workout.exception.ConflictException;
 import com.fitness.workout.mapper.UserMapper;
 import com.fitness.workout.repository.UserRepository;
+import com.fitness.workout.security.JwtTokenProvider;
+import com.fitness.workout.security.SecurityUser;
 import com.fitness.workout.validation.UserValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,8 +18,13 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +55,12 @@ class AuthServiceImplTest {
     // servicio lo usa y guarda su resultado en vez de la contraseña en claro.
     @Mock
     private PasswordEncoder passwordEncoder;
+
+    @Mock
+    private AuthenticationManager authenticationManager;
+
+    @Mock
+    private JwtTokenProvider jwtTokenProvider;
 
     @InjectMocks
     private AuthServiceImpl authService;
@@ -99,5 +114,41 @@ class AuthServiceImplTest {
         // Si la validación falla no debe hashearse la contraseña ni tocar la BD.
         verify(passwordEncoder, never()).encode(any());
         verify(userRepository, never()).save(any());
+    }
+
+    // =========================================================================
+    // Login
+    // =========================================================================
+
+    @Test
+    void should_returnTokenAndExpiration_when_credentialsAreValid() {
+        SecurityUser user = new SecurityUser(UserEntity.builder().id(1L).email("dani@a.com").role(Role.USER).build());
+        // authenticate() devuelve la Authentication ya verificada, con el SecurityUser como principal.
+        when(authenticationManager.authenticate(any()))
+                .thenReturn(UsernamePasswordAuthenticationToken.authenticated(user, null, user.getAuthorities()));
+        Instant expiresAt = Instant.parse("2026-12-02T11:00:00Z");
+        Jwt jwt = Jwt.withTokenValue("token.de.prueba")
+                .header("alg", "HS256")
+                .subject("1")
+                .expiresAt(expiresAt)
+                .build();
+        when(jwtTokenProvider.generateToken(user)).thenReturn(jwt);
+
+        LoginResponse result = authService.login(new LoginRequest("dani@a.com", "12345678"));
+
+        assertThat(result.accessToken()).isEqualTo("token.de.prueba");
+        assertThat(result.expiresAt()).isEqualTo(expiresAt);
+    }
+
+    @Test
+    void should_throwBadCredentialsAndNotIssueToken_when_credentialsAreInvalid() {
+        when(authenticationManager.authenticate(any()))
+                .thenThrow(new BadCredentialsException("Bad credentials"));
+
+        // El servicio NO captura la excepción: la traduce a 401 el GlobalExceptionHandler.
+        assertThatThrownBy(() -> authService.login(new LoginRequest("dani@a.com", "incorrecta")))
+                .isInstanceOf(BadCredentialsException.class);
+
+        verify(jwtTokenProvider, never()).generateToken(any());
     }
 }

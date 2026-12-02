@@ -11,6 +11,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -30,6 +31,7 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     private static final String BAD_REQUEST = "Bad Request";
     private static final String CONFLICT = "Conflict";
+    private static final String UNAUTHORIZED = "Unauthorized";
     private static final String NOT_FOUND = "Not Found";
     private static final String NO_CONTENT = "No Content";
     private static final String UNPROCESSABLE_ENTITY = "Unprocessable Entity";
@@ -87,6 +89,24 @@ public class GlobalExceptionHandler {
                 extractPath(request)
         );
         return new ResponseEntity<>(errorResponse, HttpStatus.CONFLICT);
+    }
+
+    // 401 del LOGIN (BadCredentialsException desde AuthServiceImpl). Sin este handler sería un 500.
+    // Los 401 de rutas protegidas NO pasan por aquí: los escribe JsonAuthenticationEntryPoint
+    // desde un filtro (docs/spring-security.md § 4).
+    // Mensaje fijo, sin ex.getMessage(): no revela si el email existe.
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ErrorResponse> handleAuthentication(
+            AuthenticationException ex, WebRequest request) {
+        ErrorResponse errorResponse = new ErrorResponse(
+                HttpStatus.UNAUTHORIZED.value(),
+                UNAUTHORIZED,
+                "Email o contraseña incorrectos",
+                null,
+                Instant.now(),
+                extractPath(request)
+        );
+        return new ResponseEntity<>(errorResponse, HttpStatus.UNAUTHORIZED);
     }
 
     // 422 Unprocessable Entity: el request está bien formado (no es un 400),

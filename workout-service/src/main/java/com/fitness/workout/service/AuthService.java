@@ -1,14 +1,12 @@
 package com.fitness.workout.service;
 
+import com.fitness.workout.dto.LoginRequest;
+import com.fitness.workout.dto.LoginResponse;
 import com.fitness.workout.dto.RegisterRequest;
 import com.fitness.workout.dto.UserResponse;
 
 /**
  * Operaciones de autenticación y alta de usuarios.
- *
- * El login NO está aquí: con HTTP Basic lo resuelve Spring Security en su cadena de
- * filtros usando UserDetailsServiceImpl + PasswordEncoder, sin pasar por un controller.
- * Cuando llegue JWT (siguiente tarjeta) se añadirá aquí un método login().
  */
 public interface AuthService {
 
@@ -18,4 +16,12 @@ public interface AuthService {
      * @throws com.fitness.workout.exception.ConflictException si el email ya está registrado
      */
     UserResponse register(RegisterRequest request);
+
+    /**
+     * Comprueba email + contraseña y, si son correctos, emite un JWT.
+     *
+     * @throws org.springframework.security.authentication.BadCredentialsException si el email
+     *         no existe o la contraseña no coincide (mismo error en ambos casos, a propósito)
+     */
+    LoginResponse login(LoginRequest request);
 }

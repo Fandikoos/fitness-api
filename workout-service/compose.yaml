@@ -39,6 +39,8 @@ services:
       - 'SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD}'
       # Origen CORS permitido en el contenedor. Cámbialo por tu dominio en producción real.
       - 'CORS_ORIGIN=http://localhost:4200'
+      # Secreto para firmar los JWT. Se toma del entorno del host (o de un .env no versionado).
+      - 'JWT_SECRET=${JWT_SECRET}'
     ports:
       - '8080:8080'
     # depends_on con condition: espera a que el healthcheck de MySQL pase

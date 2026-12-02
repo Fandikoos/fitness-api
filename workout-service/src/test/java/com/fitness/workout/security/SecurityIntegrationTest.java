@@ -4,6 +4,7 @@ import com.fitness.workout.TestcontainersConfiguration;
 import com.fitness.workout.config.ApiConfig;
 import com.fitness.workout.entity.UserEntity;
 import com.fitness.workout.repository.UserRepository;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,16 +12,35 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -29,8 +49,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Tests de integración de la seguridad: la petición recorre la cadena de filtros REAL.
  *
  * --- Por qué @SpringBootTest y no @WebMvcTest ---
- * Queremos probar el flujo completo: SecurityFilterChain → UserDetailsServiceImpl →
- * PasswordEncoder (BCrypt de verdad) → MySQL. Un slice test mockearía justo lo que
+ * Queremos probar el flujo completo: login (UserDetailsServiceImpl → BCrypt de verdad → MySQL)
+ * → JWT → SecurityFilterChain (JwtDecoder + converter). Un slice test mockearía justo lo que
  * queremos comprobar.
  *
  * --- @AutoConfigureMockMvc ---
@@ -50,6 +70,7 @@ class SecurityIntegrationTest {
 
     private static final String PROGRAMS_URL = ApiConfig.API_BASE_URL + "programs";
     private static final String REGISTER_URL = ApiConfig.API_BASE_URL + "auth/register";
+    private static final String LOGIN_URL = ApiConfig.API_BASE_URL + "auth/login";
 
     @Autowired
     private MockMvc mockMvc;
@@ -57,61 +78,119 @@ class SecurityIntegrationTest {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private JwtEncoder jwtEncoder;
+
+    @Autowired
+    private JwtAuthenticationConverter jwtAuthenticationConverter;
+
     // =========================================================================
     // Autenticación (401 vs 200)
     // =========================================================================
 
     @Test
-    void should_return401_when_requestHasNoCredentials() throws Exception {
+    void should_return401WithErrorResponse_when_requestHasNoToken() throws Exception {
+        // Camino 1 del 401: ExceptionTranslationFilter → JsonAuthenticationEntryPoint.
         mockMvc.perform(get(PROGRAMS_URL))
                 .andExpect(status().isUnauthorized())
-                // Sin WWW-Authenticate el navegador no muestra su ventana de login ni guarda
-                // credenciales que luego reenviaría solo (lo que permitiría CSRF).
-                .andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value("Se requiere autenticación"))
+                .andExpect(jsonPath("$.path").value(PROGRAMS_URL))
+                .andExpect(jsonPath("$.timestamp").exists())
+                // Estándar de bearer tokens (RFC 6750). No abre ventanas en el navegador.
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, startsWith("Bearer")));
     }
 
-    // @WithMockUser mete un usuario ya autenticado en el SecurityContext, saltándose el
-    // login. Sirve para probar "un usuario autenticado puede entrar" sin depender de la BD.
+    // jwt() de spring-security-test mete en el SecurityContext un usuario autenticado "como si"
+    // hubiera llegado con un JWT válido, sin firmar nada ni pasar por el JwtDecoder. Sirve para
+    // probar "con token puedo entrar" sin depender de la BD ni del login. Es el equivalente
+    // JWT de @WithMockUser.
     @Test
-    @WithMockUser
-    void should_return200_when_userIsAuthenticated() throws Exception {
-        mockMvc.perform(get(PROGRAMS_URL))
+    void should_return200_when_requestHasJwt() throws Exception {
+        mockMvc.perform(get(PROGRAMS_URL).with(jwt()))
                 .andExpect(status().isOk());
     }
 
     @Test
-    void should_return200_when_httpBasicCredentialsAreValid() throws Exception {
+    void should_return200_when_bearerTokenFromLoginIsValid() throws Exception {
+        // Flujo real de punta a punta: registro → login → petición con "Authorization: Bearer".
+        String token = registerAndLogin("dani@a.com", "12345678");
+
+        mockMvc.perform(get(PROGRAMS_URL).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void should_return401_when_tokenPayloadIsTampered() throws Exception {
+        String token = registerAndLogin("dani@a.com", "12345678");
+
+        // El ataque típico: decodificar el payload, cambiar USER por ADMIN y volver a codificarlo,
+        // dejando la firma original. Como el atacante no tiene JWT_SECRET, no puede recalcularla.
+        String[] parts = token.split("\\.");
+        String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        String tamperedPayload = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(payload.replace("\"USER\"", "\"ADMIN\"").getBytes(StandardCharsets.UTF_8));
+        String tamperedToken = parts[0] + "." + tamperedPayload + "." + parts[2];
+
+        // Camino 2 del 401: el propio BearerTokenAuthenticationFilter → JsonAuthenticationEntryPoint.
+        mockMvc.perform(get(PROGRAMS_URL).header(HttpHeaders.AUTHORIZATION, "Bearer " + tamperedToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value("El token no es válido o ha caducado"))
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, containsString("invalid_token")));
+    }
+
+    @Test
+    void should_return401_when_tokenIsExpired() throws Exception {
+        // Se firma un token válido (misma clave, HS256) pero que caducó hace una hora.
+        // JwtTimestampValidator tolera 60 s de desfase de reloj; una hora queda muy fuera.
+        Instant issuedAt = Instant.now().minus(Duration.ofHours(2));
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .subject("1")
+                .claim("roles", List.of("USER"))
+                .issuedAt(issuedAt)
+                .expiresAt(issuedAt.plus(Duration.ofHours(1)))
+                .build();
+        String expiredToken = jwtEncoder.encode(JwtEncoderParameters.from(
+                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+
+        mockMvc.perform(get(PROGRAMS_URL).header(HttpHeaders.AUTHORIZATION, "Bearer " + expiredToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("El token no es válido o ha caducado"));
+    }
+
+    @Test
+    void should_return401_when_httpBasicIsUsed() throws Exception {
+        // HTTP Basic ya no está activado: aunque las credenciales sean buenas, la API no las
+        // acepta. La contraseña solo debe viajar en POST /auth/login.
         register("dani@a.com", "12345678");
 
-        // httpBasic() añade "Authorization: Basic base64(email:pass)", como haría un cliente.
         mockMvc.perform(get(PROGRAMS_URL).with(httpBasic("dani@a.com", "12345678")))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void should_return200_when_loginEmailHasDifferentCase() throws Exception {
-        register("dani@a.com", "12345678");
-
-        mockMvc.perform(get(PROGRAMS_URL).with(httpBasic("DANI@A.com", "12345678")))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void should_return401_when_passwordIsWrong() throws Exception {
-        register("dani@a.com", "12345678");
-
-        mockMvc.perform(get(PROGRAMS_URL).with(httpBasic("dani@a.com", "incorrecta")))
-                .andExpect(status().isUnauthorized())
-                // Este 401 lo escribe el propio BasicAuthenticationFilter (otro camino distinto
-                // al de "sin credenciales"): también debe salir sin WWW-Authenticate.
-                .andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
-    }
-
-    @Test
-    void should_return401_when_userDoesNotExist() throws Exception {
-        // Mismo 401 que con contraseña incorrecta: no se revela si el email existe.
-        mockMvc.perform(get(PROGRAMS_URL).with(httpBasic("nadie@a.com", "12345678")))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void should_mapRolesClaimToRoleAuthorities_when_convertingJwt() throws Exception {
+        String token = registerAndLogin("dani@a.com", "12345678");
+        Long userId = userRepository.findByEmail("dani@a.com").orElseThrow().getId();
+
+        // Lo mismo que hace el resource server en cada petición: decode + convert.
+        AbstractAuthenticationToken authentication = jwtAuthenticationConverter.convert(jwtDecoder.decode(token));
+
+        // ROLE_USER sale del claim "roles" gracias al converter de JwtConfig.
+        // FACTOR_BEARER lo añade Spring Security 7 por su cuenta: indica CON QUÉ se autenticó
+        // el usuario (aquí, un bearer token). Es la base de su soporte multifactor (MFA),
+        // donde se puede exigir p. ej. FACTOR_PASSWORD + FACTOR_OTT. No lo usamos, pero está.
+        assertThat(authentication.getAuthorities())
+                .extracting(GrantedAuthority::getAuthority)
+                .containsExactlyInAnyOrder("ROLE_USER", "FACTOR_BEARER");
+        // El "nombre" del usuario autenticado es el claim sub, es decir, su id.
+        assertThat(authentication.getName()).isEqualTo(userId.toString());
     }
 
     // =========================================================================
@@ -159,6 +238,80 @@ class SecurityIntegrationTest {
     }
 
     // =========================================================================
+    // Login (JWT)
+    // =========================================================================
+
+    @Test
+    void should_return200WithValidJwt_when_loginCredentialsAreValid() throws Exception {
+        register("dani@a.com", "12345678");
+        Long userId = userRepository.findByEmail("dani@a.com").orElseThrow().getId();
+
+        String body = login("Dani@A.com", "12345678")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isString())
+                .andExpect(jsonPath("$.expiresAt").exists())
+                .andReturn().getResponse().getContentAsString();
+
+        // Se valida el token con el MISMO JwtDecoder que usará la API: si la firma o el
+        // algoritmo no cuadraran, decode() lanzaría una excepción.
+        String token = JsonPath.read(body, "$.accessToken");
+        Jwt jwt = jwtDecoder.decode(token);
+        assertThat(jwt.getSubject()).isEqualTo(userId.toString());
+        assertThat(jwt.getClaimAsString("email")).isEqualTo("dani@a.com");
+        assertThat(jwt.getClaimAsStringList("roles")).containsExactly("USER");
+        assertThat(jwt.getHeaders()).containsEntry("alg", "HS256");
+        // exp - iat = app.jwt.expiration (1h).
+        assertThat(Duration.between(jwt.getIssuedAt(), jwt.getExpiresAt())).isEqualTo(Duration.ofHours(1));
+    }
+
+    @Test
+    void should_return401WithErrorResponse_when_loginPasswordIsWrong() throws Exception {
+        register("dani@a.com", "12345678");
+
+        login("dani@a.com", "incorrecta")
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("Email o contraseña incorrectos"))
+                .andExpect(jsonPath("$.accessToken").doesNotExist());
+    }
+
+    @Test
+    void should_return401WithSameMessage_when_loginEmailDoesNotExist() throws Exception {
+        // Mismo status y mismo mensaje que con contraseña incorrecta: no se revela si el email existe.
+        login("nadie@a.com", "12345678")
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message").value("Email o contraseña incorrectos"));
+    }
+
+    @Test
+    void should_return400_when_loginRequestHasBlankFields() throws Exception {
+        login("", "")
+                .andExpect(status().isBadRequest());
+    }
+
+    // =========================================================================
+    // Swagger / OpenAPI
+    // =========================================================================
+
+    @Test
+    void should_documentBearerSchemeAndPublicAuthEndpoints_when_requestingOpenApiSpec() throws Exception {
+        // /v3/api-docs es la spec JSON que Swagger UI lee para pintar la página. Es pública
+        // (PUBLIC_PATHS), por eso no lleva token.
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                // El botón Authorize pide un bearer token (JWT), ya no email/contraseña.
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.type").value("http"))
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.scheme").value("bearer"))
+                .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.bearerFormat").value("JWT"))
+                // Requisito global: todos los endpoints llevan candado...
+                .andExpect(jsonPath("$.security[0].bearerAuth").exists())
+                // ...salvo login y registro, que lo anulan con @SecurityRequirements vacío
+                // (lista de seguridad vacía = sin candado en Swagger UI).
+                .andExpect(jsonPath("$.paths['" + LOGIN_URL + "'].post.security").isEmpty())
+                .andExpect(jsonPath("$.paths['" + REGISTER_URL + "'].post.security").isEmpty());
+    }
+
+    // =========================================================================
     // CORS
     // =========================================================================
 
@@ -187,5 +340,23 @@ class SecurityIntegrationTest {
         return mockMvc.perform(post(REGISTER_URL)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    private ResultActions login(String email, String password) throws Exception {
+        String body = """
+                {"email": "%s", "password": "%s"}
+                """.formatted(email, password);
+        return mockMvc.perform(post(LOGIN_URL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body));
+    }
+
+    // Registra un usuario, hace login y devuelve el accessToken, como haría el front.
+    private String registerAndLogin(String email, String password) throws Exception {
+        register(email, password).andExpect(status().isCreated());
+        String response = login(email, password)
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(response, "$.accessToken");
     }
 }

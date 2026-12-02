@@ -33,7 +33,7 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - `LoggedSetEntity` → serie ejecutada (weightKg, reps, RPE). Pertenece a un LoggedExercise.
 
 **Usuarios y seguridad:**
-- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Autenticación con HTTP Basic (ver `docs/spring-security.md`). Programas y sesiones aún no tienen dueño.
+- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`). Programas y sesiones aún no tienen dueño.
 
 Jerarquías completas:
 ```
@@ -54,6 +54,9 @@ Este es un proyecto de aprendizaje, así que:
 - **Comenta el código explicando el "por qué", no solo el "qué"**. Especialmente
   en anotaciones de Spring (@Transactional, @Service, etc.) explica brevemente
   qué hace y por qué se usa ahí.
+- **Comentarios breves (1–3 líneas)**: el "por qué" de esa línea concreta. Las explicaciones
+  largas (flujos, diagramas, comparativas, cómo funciona el framework) van a `docs/`, y el
+  comentario enlaza a la sección (ej. `docs/jwt.md § 6`).
 - **Si usas un patrón o librería nueva** (Resilience4j, Testcontainers, Kafka
   producers/consumers, MapStruct...), añade un comentario corto con el concepto
   detrás, no solo el código.
@@ -102,7 +105,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Comandos (desde workout-service/)
 - Levantar MySQL local: `docker compose up -d`
 - Tests: `./mvnw test`
-- Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin ./mvnw spring-boot:run`
+- Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_SECRET=$(openssl rand -base64 32) ./mvnw spring-boot:run`
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
 
 ## Manejo de errores
@@ -128,4 +131,5 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades
-- `docs/spring-security.md`: cadena de filtros, HTTP Basic, registro, BCrypt/DelegatingPasswordEncoder, CORS y tests de seguridad
+- `docs/spring-security.md`: cadena de filtros, errores 401/403, registro, BCrypt/DelegatingPasswordEncoder, CORS, CSRF y tests de seguridad
+- `docs/jwt.md`: qué es un JWT, firma y secreto, encoder/decoder, login, roles, depuración y refresh tokens
