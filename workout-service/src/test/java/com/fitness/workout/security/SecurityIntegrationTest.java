@@ -109,10 +109,11 @@ class SecurityIntegrationTest {
     // jwt() de spring-security-test mete en el SecurityContext un usuario autenticado "como si"
     // hubiera llegado con un JWT válido, sin firmar nada ni pasar por el JwtDecoder. Sirve para
     // probar "con token puedo entrar" sin depender de la BD ni del login. Es el equivalente
-    // JWT de @WithMockUser.
+    // JWT de @WithMockUser. El sub tiene que ser numérico: CurrentUser lo convierte a Long
+    // (por defecto jwt() usa "user").
     @Test
     void should_return200_when_requestHasJwt() throws Exception {
-        mockMvc.perform(get(PROGRAMS_URL).with(jwt()))
+        mockMvc.perform(get(PROGRAMS_URL).with(jwt().jwt(j -> j.subject("1"))))
                 .andExpect(status().isOk());
     }
 

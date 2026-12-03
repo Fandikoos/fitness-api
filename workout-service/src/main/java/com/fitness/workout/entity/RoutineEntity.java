@@ -44,11 +44,10 @@ public class RoutineEntity {
     @Column
     private String description;
 
-    // Programa al que pertenece esta rutina. Nullable porque una rutina
-    // puede existir sin estar asignada a ningún programa todavía.
-    // LAZY evita cargar el programa entero cada vez que se consulta una rutina.
+    // Programa al que pertenece esta rutina. Obligatorio desde V10: la rutina
+    // hereda el dueño (user) de su programa, sin programa no tendría dueño.
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "program_id")
+    @JoinColumn(name = "program_id", nullable = false)
     private ProgramEntity program;
 
     // cascade ALL: cualquier operación (persist, merge, remove) sobre la rutina

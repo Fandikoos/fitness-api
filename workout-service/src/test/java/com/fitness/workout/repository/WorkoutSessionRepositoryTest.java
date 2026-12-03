@@ -3,7 +3,9 @@ package com.fitness.workout.repository;
 import com.fitness.workout.TestcontainersConfiguration;
 import com.fitness.workout.entity.*;
 import com.fitness.workout.enums.MuscleGroup;
+import com.fitness.workout.enums.Role;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -72,6 +74,31 @@ class WorkoutSessionRepositoryTest {
     @Autowired
     private EntityManager entityManager;
 
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private ProgramRepository programRepository;
+
+    // Desde V10 toda sesión tiene dueño y toda rutina cuelga de un programa (columnas NOT NULL),
+    // así que cada test parte de un usuario con un programa. El rollback de @DataJpaTest los limpia.
+    private UserEntity owner;
+    private ProgramEntity program;
+
+    @BeforeEach
+    void setUp() {
+        owner = userRepository.save(UserEntity.builder()
+                .email("owner@test.com")
+                .passwordHash("{noop}irrelevante")
+                .displayName("Owner")
+                .role(Role.USER)
+                .build());
+        program = programRepository.save(ProgramEntity.builder()
+                .name("PPL")
+                .user(owner)
+                .build());
+    }
+
     // -------------------------------------------------------------------------
     // Helpers para construir fixtures de test sin repetir boilerplate
     // -------------------------------------------------------------------------
@@ -80,6 +107,7 @@ class WorkoutSessionRepositoryTest {
         return routineRepository.save(
                 RoutineEntity.builder()
                         .name(name)
+                        .program(program)
                         .build()
         );
     }
@@ -97,6 +125,7 @@ class WorkoutSessionRepositoryTest {
         return WorkoutSessionEntity.builder()
                 .sessionDate(date)
                 .routine(routine)
+                .user(owner)
                 // routineName es un snapshot: se guarda en el momento del entrenamiento
                 // para que el historial no se pierda si la rutina se renombra o se borra.
                 .routineName(routine != null ? routine.getName() : "Rutina eliminada")
@@ -104,7 +133,7 @@ class WorkoutSessionRepositoryTest {
     }
 
     // =========================================================================
-    // findBySessionDateBetweenOrderBySessionDateDesc
+    // findByUserIdAndSessionDateBetweenOrderBySessionDateDesc
     // =========================================================================
 
     @Test
@@ -118,7 +147,8 @@ class WorkoutSessionRepositoryTest {
         entityManager.flush();
 
         List<WorkoutSessionEntity> result = sessionRepository
-                .findBySessionDateBetweenOrderBySessionDateDesc(
+                .findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(
+                        owner.getId(),
                         LocalDate.of(2026, 11, 1),
                         LocalDate.of(2026, 11, 7)
                 );
@@ -133,7 +163,8 @@ class WorkoutSessionRepositoryTest {
     void should_return_empty_list_when_no_sessions_exist_in_date_range() {
         // No guardamos ninguna sesión; el repositorio debe devolver lista vacía
         List<WorkoutSessionEntity> result = sessionRepository
-                .findBySessionDateBetweenOrderBySessionDateDesc(
+                .findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(
+                        owner.getId(),
                         LocalDate.of(2026, 11, 1),
                         LocalDate.of(2026, 11, 7)
                 );
@@ -142,7 +173,7 @@ class WorkoutSessionRepositoryTest {
     }
 
     // =========================================================================
-    // findFirstByRoutineIdOrderBySessionDateDesc
+    // findFirstByUserIdAndRoutineIdOrderBySessionDateDesc
     // =========================================================================
 
     @Test
@@ -155,7 +186,7 @@ class WorkoutSessionRepositoryTest {
         entityManager.flush();
 
         Optional<WorkoutSessionEntity> result = sessionRepository
-                .findFirstByRoutineIdOrderBySessionDateDesc(routine.getId());
+                .findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(owner.getId(), routine.getId());
 
         // findFirst con ORDER BY DESC devuelve la más reciente
         assertThat(result).isPresent();
@@ -167,7 +198,7 @@ class WorkoutSessionRepositoryTest {
         RoutineEntity routine = persistRoutine("Legs");
 
         Optional<WorkoutSessionEntity> result = sessionRepository
-                .findFirstByRoutineIdOrderBySessionDateDesc(routine.getId());
+                .findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(owner.getId(), routine.getId());
 
         assertThat(result).isEmpty();
     }

@@ -21,19 +21,27 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 
 ### Modelo actual (workout-service)
 **Planificación (definición de rutinas):**
-- `ProgramEntity` → programa de entrenamiento (nombre, descripción, active). Solo puede haber uno activo a la vez.
-- `RoutineEntity` → un día de rutina (nombre, día de la semana, descripción). Pertenece a un Program (nullable).
+- `ProgramEntity` → programa de entrenamiento (nombre, descripción, active, user). Solo puede haber uno activo a la vez por usuario.
+- `RoutineEntity` → un día de rutina (nombre, día de la semana, descripción). Pertenece siempre a un Program (obligatorio desde V10).
 - `ExerciseTemplateEntity` → catálogo de ejercicios disponibles (nombre, grupo muscular, imageUrl, videoUrl). Independiente de cualquier rutina; se reutiliza en varias.
 - `RoutineExerciseEntity` → asignación de un ejercicio del catálogo a una rutina concreta (orden, notas, lista de series). Es la entidad "puente" entre Routine y ExerciseTemplate.
 - `ExerciseSetEntity` → serie planificada (numberSet, weightKg, reps, RPE). Pertenece a un RoutineExercise.
 
 **Registro de sesiones (ejecución real):**
-- `WorkoutSessionEntity` → sesión de entrenamiento realizada (fecha, nombre de rutina, notas, createdAt).
+- `WorkoutSessionEntity` → sesión de entrenamiento realizada (fecha, nombre de rutina, notas, createdAt, user). El dueño va en la propia sesión, no se hereda de la rutina (`routine_id` es nullable con `ON DELETE SET NULL`).
 - `LoggedExerciseEntity` → ejercicio ejecutado en una sesión (orden, notas). Referencia a ExerciseTemplate.
 - `LoggedSetEntity` → serie ejecutada (weightKg, reps, RPE). Pertenece a un LoggedExercise.
 
 **Usuarios y seguridad:**
-- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`). Programas y sesiones aún no tienen dueño.
+- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
+
+**Propiedad de los datos (multiusuario):**
+- El dueño (`user_id`) solo se guarda en la raíz de cada árbol: `programs` y `workout_sessions`. Rutinas, ejercicios y series lo heredan de su programa (`routines.program_id` es NOT NULL); los hijos de una sesión, de la sesión. El catálogo (`ExerciseTemplate`) es compartido y no tiene dueño.
+- Los servicios obtienen el usuario con `security/CurrentUser.idUser()` (lee el `sub` del JWT) y filtran **en la consulta** (`findByIdAndUserId`, `findByIdAndProgramUserId`...), nunca con `findById` + comprobación en Java.
+- Un recurso de otro usuario responde **404 con el mismo mensaje** que uno inexistente (no 403), para no revelar que existe (BOLA / OWASP API1). La comprobación de dueño va **antes** que los validadores de negocio, para que un 409 no filtre datos ajenos.
+- Al crear, el dueño sale del JWT (`userRepository.getReferenceById(currentUser.idUser())`), nunca del request.
+- "Solo un programa activo" es por usuario.
+- Tests de propiedad en `security/OwnershipIntegrationTest` (usuarios A y B con `jwt().jwt(j -> j.subject(id))`).
 
 Jerarquías completas:
 ```
@@ -84,7 +92,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Migraciones Flyway
 - Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
 - Nunca modificar un script ya aplicado; crear uno nuevo que corrija el anterior
-- Migraciones actuales hasta V9 (V9 crea la tabla `users` para Spring Security)
+- Migraciones actuales hasta V10 (V9 crea la tabla `users` para Spring Security; V10 añade `user_id` a `programs` y `workout_sessions` y hace `routines.program_id` NOT NULL)
 
 ## Documentación OpenAPI (Swagger)
 - Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.2.0, compatible con Spring Boot 4)

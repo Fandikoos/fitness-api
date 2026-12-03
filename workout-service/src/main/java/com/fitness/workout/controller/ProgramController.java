@@ -22,7 +22,8 @@ import java.util.List;
  *
  * @RequestMapping define el prefijo de URL para todos los endpoints de este controller.
  */
-@Tag(name = "Programs", description = "Gestión de programas de entrenamiento")
+@Tag(name = "Programs", description = "Gestión de los programas de entrenamiento del usuario autenticado. "
+        + "Un programa de otro usuario responde 404, igual que uno inexistente.")
 @RestController
 @RequestMapping(ApiConfig.API_BASE_URL + "programs")
 public class ProgramController {
@@ -46,23 +47,24 @@ public class ProgramController {
 
     @Operation(summary = "Obtener programa por ID")
     @ApiResponse(responseCode = "200", description = "Programa encontrado")
-    @ApiResponse(responseCode = "404", description = "Programa no encontrado")
+    @ApiResponse(responseCode = "404", description = "Programa no encontrado o de otro usuario")
     @GetMapping("/{id}")
     public ResponseEntity<ProgramResponse> findById(@PathVariable Long id) {
         return ResponseEntity.ok(programService.findById(id));
     }
 
-    @Operation(summary = "Obtener el programa activo", description = "Solo puede haber un programa activo a la vez")
+    @Operation(summary = "Obtener el programa activo",
+            description = "Cada usuario puede tener un programa activo a la vez; activar el suyo no afecta a otros usuarios")
     @ApiResponse(responseCode = "200", description = "Programa activo encontrado")
-    @ApiResponse(responseCode = "204", description = "No hay ningún programa activo")
+    @ApiResponse(responseCode = "204", description = "El usuario no tiene ningún programa activo")
     @GetMapping("/active")
     public ResponseEntity<ProgramResponse> findActive() {
         ProgramResponse active = programService.findActive();
         return active != null ? ResponseEntity.ok(active) : ResponseEntity.noContent().build();
     }
 
-    @Operation(summary = "Listar todos los programas")
-    @ApiResponse(responseCode = "200", description = "Lista de programas")
+    @Operation(summary = "Listar los programas del usuario")
+    @ApiResponse(responseCode = "200", description = "Lista de programas del usuario autenticado")
     @GetMapping
     public ResponseEntity<List<ProgramResponse>> findAll() {
         return ResponseEntity.ok(programService.findAll());
@@ -71,7 +73,7 @@ public class ProgramController {
     @Operation(summary = "Actualizar un programa existente")
     @ApiResponse(responseCode = "200", description = "Programa actualizado")
     @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos")
-    @ApiResponse(responseCode = "404", description = "Programa no encontrado")
+    @ApiResponse(responseCode = "404", description = "Programa no encontrado o de otro usuario")
     @PutMapping("/{id}")
     public ResponseEntity<ProgramResponse> update(@PathVariable Long id,
                                                    @Valid @RequestBody ProgramRequest request) {
@@ -82,7 +84,7 @@ public class ProgramController {
     // donde no hay cuerpo de respuesta que devolver.
     @Operation(summary = "Eliminar un programa")
     @ApiResponse(responseCode = "204", description = "Programa eliminado")
-    @ApiResponse(responseCode = "404", description = "Programa no encontrado")
+    @ApiResponse(responseCode = "404", description = "Programa no encontrado o de otro usuario")
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
         programService.delete(id);

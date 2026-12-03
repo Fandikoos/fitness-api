@@ -6,6 +6,9 @@ import com.fitness.workout.entity.ProgramEntity;
 import com.fitness.workout.exception.EntityNotFoundException;
 import com.fitness.workout.mapper.ProgramMapper;
 import com.fitness.workout.repository.ProgramRepository;
+import com.fitness.workout.repository.UserRepository;
+import com.fitness.workout.security.CurrentUser;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -41,8 +44,24 @@ class ProgramServiceImplTest {
     @Mock
     private ProgramMapper programMapper;
 
+    @Mock
+    private UserRepository userRepository;
+
+    // CurrentUser se mockea: el test no necesita un SecurityContext real, solo "quién soy".
+    @Mock
+    private CurrentUser currentUser;
+
     @InjectMocks
     private ProgramServiceImpl programService;
+
+    private static final Long USER_ID = 1L;
+
+    // lenient: no todos los tests llegan a preguntar por el usuario, y Mockito estricto
+    // fallaría por "stubbing innecesario" en esos.
+    @BeforeEach
+    void setUp() {
+        lenient().when(currentUser.idUser()).thenReturn(USER_ID);
+    }
 
     // =========================================================================
     // create
@@ -65,7 +84,7 @@ class ProgramServiceImplTest {
         assertThat(result).isEqualTo(expected);
         verify(programRepository).save(entity);
         // No debe consultarse ni tocarse ningún programa activo
-        verify(programRepository, never()).findByActiveTrue();
+        verify(programRepository, never()).findByUserIdAndActiveTrue(any());
     }
 
     @Test
@@ -83,7 +102,7 @@ class ProgramServiceImplTest {
         programService.create(request);
 
         assertThat(entity.isActive()).isFalse();
-        verify(programRepository, never()).findByActiveTrue();
+        verify(programRepository, never()).findByUserIdAndActiveTrue(any());
     }
 
     @Test
@@ -96,7 +115,7 @@ class ProgramServiceImplTest {
         ProgramResponse expected     = buildResponse(1L, "PPL",      true);
 
         when(programMapper.toEntity(request)).thenReturn(entity);
-        when(programRepository.findByActiveTrue()).thenReturn(previousActive != null ? Optional.of(previousActive) : Optional.empty());
+        when(programRepository.findByUserIdAndActiveTrue(USER_ID)).thenReturn(previousActive != null ? Optional.of(previousActive) : Optional.empty());
         when(programRepository.save(entity)).thenReturn(saved);
         when(programMapper.toResponse(saved)).thenReturn(expected);
 
@@ -107,7 +126,7 @@ class ProgramServiceImplTest {
         assertThat(previousActive.isActive()).isFalse();
         // El nuevo programa queda activo
         assertThat(entity.isActive()).isTrue();
-        verify(programRepository).findByActiveTrue();
+        verify(programRepository).findByUserIdAndActiveTrue(USER_ID);
         verify(programRepository).save(entity);
     }
 
@@ -120,14 +139,14 @@ class ProgramServiceImplTest {
         ProgramResponse expected = buildResponse(1L, "PPL", true);
 
         when(programMapper.toEntity(request)).thenReturn(entity);
-        when(programRepository.findByActiveTrue()).thenReturn(Optional.empty());
+        when(programRepository.findByUserIdAndActiveTrue(USER_ID)).thenReturn(Optional.empty());
         when(programRepository.save(entity)).thenReturn(saved);
         when(programMapper.toResponse(saved)).thenReturn(expected);
 
         programService.create(request);
 
         assertThat(entity.isActive()).isTrue();
-        verify(programRepository).findByActiveTrue();
+        verify(programRepository).findByUserIdAndActiveTrue(USER_ID);
     }
 
     // =========================================================================
@@ -137,7 +156,7 @@ class ProgramServiceImplTest {
     @Test
     void should_throwException_when_updatingNonExistentProgram() {
         ProgramRequest request = new ProgramRequest("PPL", null, null);
-        when(programRepository.findById(99L)).thenReturn(Optional.empty());
+        when(programRepository.findByIdAndUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> programService.update(99L, request))
                 .isInstanceOf(EntityNotFoundException.class)
@@ -151,7 +170,7 @@ class ProgramServiceImplTest {
         ProgramEntity entity  = buildEntity(1L, "PPL", false);
         ProgramResponse expected = buildResponse(1L, "PPL v2", false);
 
-        when(programRepository.findById(1L)).thenReturn(Optional.of(entity));
+        when(programRepository.findByIdAndUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
         when(programMapper.toResponse(entity)).thenReturn(expected);
 
         ProgramResponse result = programService.update(1L, request);
@@ -159,7 +178,7 @@ class ProgramServiceImplTest {
         assertThat(result).isEqualTo(expected);
         assertThat(entity.getName()).isEqualTo("PPL v2");
         assertThat(entity.getDescription()).isEqualTo("Actualizado");
-        verify(programRepository, never()).findByActiveTrue();
+        verify(programRepository, never()).findByUserIdAndActiveTrue(any());
         // Dirty checking: la entidad es "managed", JPA detecta los cambios solo; no se llama a save()
         verify(programRepository, never()).save(any());
     }
@@ -171,13 +190,13 @@ class ProgramServiceImplTest {
         ProgramEntity entity  = buildEntity(1L, "PPL", true); // estaba activo
         ProgramResponse expected = buildResponse(1L, "PPL", false);
 
-        when(programRepository.findById(1L)).thenReturn(Optional.of(entity));
+        when(programRepository.findByIdAndUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
         when(programMapper.toResponse(entity)).thenReturn(expected);
 
         programService.update(1L, request);
 
         assertThat(entity.isActive()).isFalse();
-        verify(programRepository, never()).findByActiveTrue();
+        verify(programRepository, never()).findByUserIdAndActiveTrue(any());
         verify(programRepository, never()).save(any());
     }
 
@@ -186,13 +205,13 @@ class ProgramServiceImplTest {
         ProgramEntity activeProgram = buildEntity(1L, "PPL", true);
         ProgramResponse expected = buildResponse(1L, "PPL", true);
 
-        when(programRepository.findByActiveTrue()).thenReturn(Optional.of(activeProgram));
+        when(programRepository.findByUserIdAndActiveTrue(USER_ID)).thenReturn(Optional.of(activeProgram));
         when(programMapper.toResponse(activeProgram)).thenReturn(expected);
 
         ProgramResponse result = programService.findActive();
 
         assertThat(result).isEqualTo(expected);
-        verify(programRepository).findByActiveTrue();
+        verify(programRepository).findByUserIdAndActiveTrue(USER_ID);
     }
 
     @Test
@@ -203,15 +222,15 @@ class ProgramServiceImplTest {
         ProgramEntity otherActive    = buildEntity(2L, "Full Body", true);
         ProgramResponse expected     = buildResponse(1L, "PPL",     true);
 
-        when(programRepository.findById(1L)).thenReturn(Optional.of(entity));
-        when(programRepository.findByActiveTrue()).thenReturn(Optional.of(otherActive));
+        when(programRepository.findByIdAndUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
+        when(programRepository.findByUserIdAndActiveTrue(USER_ID)).thenReturn(Optional.of(otherActive));
         when(programMapper.toResponse(entity)).thenReturn(expected);
 
         programService.update(1L, request);
 
         assertThat(otherActive.isActive()).isFalse();
         assertThat(entity.isActive()).isTrue();
-        verify(programRepository).findByActiveTrue();
+        verify(programRepository).findByUserIdAndActiveTrue(USER_ID);
         // Dirty checking: no se llama a save() para ninguno de los dos
         verify(programRepository, never()).save(any());
     }
@@ -223,14 +242,14 @@ class ProgramServiceImplTest {
         ProgramEntity entity = buildEntity(1L, "PPL", false);
         ProgramResponse expected = buildResponse(1L, "PPL", true);
 
-        when(programRepository.findById(1L)).thenReturn(Optional.of(entity));
-        when(programRepository.findByActiveTrue()).thenReturn(Optional.empty());
+        when(programRepository.findByIdAndUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
+        when(programRepository.findByUserIdAndActiveTrue(USER_ID)).thenReturn(Optional.empty());
         when(programMapper.toResponse(entity)).thenReturn(expected);
 
         programService.update(1L, request);
 
         assertThat(entity.isActive()).isTrue();
-        verify(programRepository).findByActiveTrue();
+        verify(programRepository).findByUserIdAndActiveTrue(USER_ID);
         verify(programRepository, never()).save(any());
     }
 

@@ -39,6 +39,12 @@ public class WorkoutSessionEntity {
     @Builder.Default
     private List<LoggedExerciseEntity> exercises = new ArrayList<>();
 
+    // Dueño de la sesión. No se hereda de la rutina porque routine_id es nullable
+    // (ON DELETE SET NULL): la sesión sobrevive aunque se borre la rutina.
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id", referencedColumnName = "id", nullable = false)
+    private UserEntity user;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

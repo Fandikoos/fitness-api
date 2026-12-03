@@ -52,6 +52,12 @@ public class ProgramEntity {
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
+    // Dueño del programa: raíz del árbol, las rutinas y series lo heredan (ver V10).
+    // LAZY: no hace falta cargar el usuario cada vez que se lee un programa.
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id", referencedColumnName = "id", nullable = false)
+    private UserEntity user;
+
     // @PrePersist se ejecuta automáticamente justo antes del primer INSERT en la BD.
     // Así garantizamos que createdAt siempre se rellena sin depender del servicio.
     @PrePersist
