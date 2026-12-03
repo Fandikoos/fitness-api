@@ -13,13 +13,22 @@ import java.util.Optional;
  * JpaRepository ya proporciona CRUD completo (save, findById, findAll, delete...).
  * Los métodos extra usan "derived queries": Spring Data genera el SQL automáticamente
  * a partir del nombre del método.
+ *
+ * Todas las consultas que usa el servicio filtran por userId (el dueño): así la BD solo
+ * devuelve lo del usuario actual y no dependemos de comprobarlo después en Java (evita BOLA).
+ * "UserId" navega la relación: user.id → WHERE p.user_id = ?
  */
 @Repository
 public interface ProgramRepository extends JpaRepository<ProgramEntity, Long> {
 
-    // Buscar programas activos (normalmente solo debería haber uno)
-    Optional<ProgramEntity> findByActiveTrue();
+    // Programa por id SOLO si es del usuario. Vacío tanto si no existe como si es de otro
+    // → el servicio responde 404 en ambos casos sin revelar que existe.
+    Optional<ProgramEntity> findByIdAndUserId(Long id, Long userId);
 
-    // Buscar un programa por nombre exacto (útil para evitar duplicados)
-    Optional<ProgramEntity> findByName(String name);
+    List<ProgramEntity> findAllByUserId(Long userId);
+
+    boolean existsByIdAndUserId(Long id, Long userId);
+
+    // Programa activo del usuario: la regla "solo uno activo" es por usuario, no global.
+    Optional<ProgramEntity> findByUserIdAndActiveTrue(Long userId);
 }

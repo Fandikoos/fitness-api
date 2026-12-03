@@ -14,7 +14,10 @@ import com.fitness.workout.mapper.RoutineMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
 import com.fitness.workout.repository.ProgramRepository;
 import com.fitness.workout.repository.RoutineRepository;
+import com.fitness.workout.entity.ProgramEntity;
+import com.fitness.workout.security.CurrentUser;
 import com.fitness.workout.validation.RoutineValidator;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -67,17 +70,31 @@ class RoutineServiceImplTest {
     @Mock
     private ExerciseSetMapper exerciseSetMapper;
 
+    @Mock
+    private CurrentUser currentUser;
+
     @InjectMocks
     private RoutineServiceImpl routineService;
+
+    private static final Long USER_ID = 1L;
+    private static final Long PROGRAM_ID = 5L;
+
+    // lenient: algunos tests (validación de DTOs) no llegan a pedir el usuario.
+    @BeforeEach
+    void setUp() {
+        lenient().when(currentUser.idUser()).thenReturn(USER_ID);
+    }
 
     // --- create ---
 
     @Test
     void should_createRoutine_when_validRequest() {
-        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, "Pecho y tríceps", null, null);
+        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, "Pecho y tríceps", PROGRAM_ID, null);
         RoutineEntity entity = buildRoutineEntity(1L, "Push Day", DayOfWeek.MONDAY);
         RoutineResponse expectedResponse = buildRoutineResponse(1L, "Push Day", DayOfWeek.MONDAY);
+        ProgramEntity program = buildProgram();
 
+        when(programRepository.findByIdAndUserId(PROGRAM_ID, USER_ID)).thenReturn(Optional.of(program));
         when(routineMapper.toEntity(request)).thenReturn(entity);
         when(routineRepository.save(entity)).thenReturn(entity);
         when(routineMapper.toResponse(entity)).thenReturn(expectedResponse);
@@ -85,17 +102,20 @@ class RoutineServiceImplTest {
         RoutineResponse result = routineService.create(request);
 
         assertThat(result).isEqualTo(expectedResponse);
+        // La rutina queda colgando del programa del usuario
+        assertThat(entity.getProgram()).isSameAs(program);
         verify(routineRepository).save(entity);
     }
 
     @Test
     void should_createRoutineWithExercises_when_requestHasExercises() {
         RoutineExerciseRequest exerciseReq = new RoutineExerciseRequest(1L, 1, null, null);
-        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, null, List.of(exerciseReq));
+        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, PROGRAM_ID, List.of(exerciseReq));
         RoutineEntity entity = buildRoutineEntity(1L, "Push Day", DayOfWeek.MONDAY);
         ExerciseTemplateEntity template = buildTemplate(1L, "Press Banca", MuscleGroup.CHEST);
         RoutineResponse expectedResponse = buildRoutineResponse(1L, "Push Day", DayOfWeek.MONDAY);
 
+        when(programRepository.findByIdAndUserId(PROGRAM_ID, USER_ID)).thenReturn(Optional.of(buildProgram()));
         when(routineMapper.toEntity(request)).thenReturn(entity);
         when(exerciseTemplateRepository.findById(1L)).thenReturn(Optional.of(template));
         when(routineRepository.save(entity)).thenReturn(entity);
@@ -115,7 +135,7 @@ class RoutineServiceImplTest {
         RoutineEntity entity = buildRoutineEntity(1L, "Push Day", DayOfWeek.MONDAY);
         RoutineResponse expectedResponse = buildRoutineResponse(1L, "Push Day", DayOfWeek.MONDAY);
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(entity));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
         when(routineMapper.toResponse(entity)).thenReturn(expectedResponse);
 
         RoutineResponse result = routineService.findById(1L);
@@ -126,7 +146,7 @@ class RoutineServiceImplTest {
 
     @Test
     void should_throwException_when_routineNotFound() {
-        when(routineRepository.findById(99L)).thenReturn(Optional.empty());
+        when(routineRepository.findByIdAndProgramUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> routineService.findById(99L))
                 .isInstanceOf(EntityNotFoundException.class)
@@ -142,9 +162,8 @@ class RoutineServiceImplTest {
         RoutineResponse response1 = buildRoutineResponse(1L, "Push Day", DayOfWeek.MONDAY);
         RoutineResponse response2 = buildRoutineResponse(2L, "Pull Day", DayOfWeek.WEDNESDAY);
 
-        when(routineRepository.findAll()).thenReturn(List.of(entity1, entity2));
-        when(routineMapper.toResponse(entity1)).thenReturn(response1);
-        when(routineMapper.toResponse(entity2)).thenReturn(response2);
+        when(routineRepository.findAllByProgramUserId(USER_ID)).thenReturn(List.of(entity1, entity2));
+        when(routineMapper.toResponseList(List.of(entity1, entity2))).thenReturn(List.of(response1, response2));
 
         List<RoutineResponse> result = routineService.findAll();
 
@@ -154,7 +173,7 @@ class RoutineServiceImplTest {
 
     @Test
     void should_returnEmptyList_when_noRoutinesExist() {
-        when(routineRepository.findAll()).thenReturn(Collections.emptyList());
+        when(routineRepository.findAllByProgramUserId(USER_ID)).thenReturn(Collections.emptyList());
 
         List<RoutineResponse> result = routineService.findAll();
 
@@ -168,8 +187,8 @@ class RoutineServiceImplTest {
         RoutineEntity entity = buildRoutineEntity(1L, "Push Day", DayOfWeek.MONDAY);
         RoutineResponse expectedResponse = buildRoutineResponse(1L, "Push Day", DayOfWeek.MONDAY);
 
-        when(routineRepository.findByDayOfWeek(DayOfWeek.MONDAY)).thenReturn(List.of(entity));
-        when(routineMapper.toResponse(entity)).thenReturn(expectedResponse);
+        when(routineRepository.findByProgramUserIdAndDayOfWeek(USER_ID, DayOfWeek.MONDAY)).thenReturn(List.of(entity));
+        when(routineMapper.toResponseList(List.of(entity))).thenReturn(List.of(expectedResponse));
 
         List<RoutineResponse> result = routineService.findByDayOfWeek(DayOfWeek.MONDAY);
 
@@ -182,11 +201,12 @@ class RoutineServiceImplTest {
     @Test
     void should_updateRoutine_when_idExists() {
         RoutineEntity existingEntity = buildRoutineEntity(1L, "Push Day", DayOfWeek.MONDAY);
-        RoutineRequest updateRequest = new RoutineRequest("Push Day V2", DayOfWeek.TUESDAY, "Actualizado", null, null);
+        RoutineRequest updateRequest = new RoutineRequest("Push Day V2", DayOfWeek.TUESDAY, "Actualizado", PROGRAM_ID, null);
         RoutineResponse expectedResponse = new RoutineResponse(1L, "Push Day V2", DayOfWeek.TUESDAY, "Actualizado",
-                null, LocalDateTime.now(), Collections.emptyList());
+                PROGRAM_ID, LocalDateTime.now(), Collections.emptyList());
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(existingEntity));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(existingEntity));
+        when(programRepository.findByIdAndUserId(PROGRAM_ID, USER_ID)).thenReturn(Optional.of(buildProgram()));
         when(routineMapper.toResponse(existingEntity)).thenReturn(expectedResponse);
 
         RoutineResponse result = routineService.update(1L, updateRequest);
@@ -198,9 +218,9 @@ class RoutineServiceImplTest {
 
     @Test
     void should_throwException_when_updatingNonExistentRoutine() {
-        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, null, null);
+        RoutineRequest request = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, PROGRAM_ID, null);
 
-        when(routineRepository.findById(99L)).thenReturn(Optional.empty());
+        when(routineRepository.findByIdAndProgramUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> routineService.update(99L, request))
                 .isInstanceOf(EntityNotFoundException.class)
@@ -215,13 +235,14 @@ class RoutineServiceImplTest {
         existingEntity.getRoutineExercises().add(oldExercise);
 
         RoutineExerciseRequest newExerciseReq = new RoutineExerciseRequest(1L, 1, null, null);
-        RoutineRequest updateRequest = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, null, List.of(newExerciseReq));
+        RoutineRequest updateRequest = new RoutineRequest("Push Day", DayOfWeek.MONDAY, null, PROGRAM_ID, List.of(newExerciseReq));
 
         ExerciseTemplateEntity template = buildTemplate(1L, "Press Banca", MuscleGroup.CHEST);
         RoutineResponse expectedResponse = new RoutineResponse(1L, "Push Day", DayOfWeek.MONDAY, null,
-                null, LocalDateTime.now(), Collections.emptyList());
+                PROGRAM_ID, LocalDateTime.now(), Collections.emptyList());
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(existingEntity));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(existingEntity));
+        when(programRepository.findByIdAndUserId(PROGRAM_ID, USER_ID)).thenReturn(Optional.of(buildProgram()));
         when(exerciseTemplateRepository.findById(1L)).thenReturn(Optional.of(template));
         when(routineMapper.toResponse(existingEntity)).thenReturn(expectedResponse);
 
@@ -235,7 +256,7 @@ class RoutineServiceImplTest {
 
     @Test
     void should_deleteRoutine_when_idExists() {
-        when(routineRepository.existsById(1L)).thenReturn(true);
+        when(routineRepository.existsByIdAndProgramUserId(1L, USER_ID)).thenReturn(true);
 
         routineService.delete(1L);
 
@@ -244,7 +265,7 @@ class RoutineServiceImplTest {
 
     @Test
     void should_throwException_when_deletingNonExistentRoutine() {
-        when(routineRepository.existsById(99L)).thenReturn(false);
+        when(routineRepository.existsByIdAndProgramUserId(99L, USER_ID)).thenReturn(false);
 
         assertThatThrownBy(() -> routineService.delete(99L))
                 .isInstanceOf(EntityNotFoundException.class)
@@ -254,6 +275,10 @@ class RoutineServiceImplTest {
     }
 
     // --- helpers ---
+
+    private ProgramEntity buildProgram() {
+        return ProgramEntity.builder().id(PROGRAM_ID).name("PPL").build();
+    }
 
     private RoutineEntity buildRoutineEntity(Long id, String name, DayOfWeek day) {
         return RoutineEntity.builder()

@@ -321,6 +321,50 @@ token:  { "sub": "1", "roles": ["USER"] }
 - El `principal` ya **no es un `SecurityUser`**: es el propio `Jwt`. Para leer un claim en un controller:
   `@AuthenticationPrincipal Jwt jwt` → `jwt.getClaimAsString("email")`.
 
+### Leer el usuario actual en los servicios: `CurrentUser`
+
+Para filtrar los datos por dueño, los servicios necesitan el id del usuario de **esta** petición.
+Había dos opciones:
+
+| | `@AuthenticationPrincipal Jwt jwt` en el controller | `CurrentUser` inyectado en el servicio ✅ |
+|---|---|---|
+| Dónde se lee | Controller, y se pasa `userId` al servicio | Dentro del servicio, con `currentUser.idUser()` |
+| Firmas del servicio | Todas ganan un parámetro `userId` | No cambian |
+| Tests unitarios | Hay que pasar el id en cada llamada | `when(currentUser.idUser()).thenReturn(1L)` |
+| Acoplamiento | El controller conoce el tipo `Jwt` | Solo `CurrentUser` conoce Spring Security |
+
+**Por qué un singleton no puede guardar el usuario en un campo.** `CurrentUser` es un `@Component`:
+una sola instancia para toda la app. Si tuviera `private Long idUser`, las peticiones de A y B que
+llegan a la vez escribirían y leerían el **mismo** campo → A podría ver los datos de B (justo el fallo
+BOLA que queremos evitar). Regla: **los beans singleton no guardan estado de la petición.**
+
+**Cómo lo hace entonces: `ThreadLocal`.** `SecurityContextHolder` guarda la `Authentication` en un
+`ThreadLocal`, un "casillero por hilo". Tomcat atiende cada petición en su propio hilo, así que
+aunque `CurrentUser` sea compartido, cada llamada a `idUser()` abre el casillero del hilo que la hace:
+
+```
+Hilo petición A ──► BearerTokenAuthenticationFilter ──► ThreadLocal[A] = token de A (sub "1")
+Hilo petición B ──► BearerTokenAuthenticationFilter ──► ThreadLocal[B] = token de B (sub "2")
+
+ProgramServiceImpl (singleton) ──► currentUser.idUser()
+                                     ├─ ejecutado por el hilo A → lee ThreadLocal[A] → 1
+                                     └─ ejecutado por el hilo B → lee ThreadLocal[B] → 2
+```
+
+🎪 En el festival: `CurrentUser` es el guardia de la puerta. No apunta en una libreta quién ha
+entrado (eso se mezclaría); **mira la pulsera de la persona que tiene delante** en cada momento.
+Al acabar la petición, Spring vacía el casillero para que el hilo, que vuelve al pool, no arrastre
+el usuario anterior.
+
+**Detalles de la implementación:**
+- Usa `authentication.getName()` (el `sub`) y no el objeto `Jwt`: no se acopla al tipo de token y
+  funciona igual con `jwt()` en los tests de integración (`jwt().jwt(j -> j.subject("1"))`).
+- Descarta `AnonymousAuthenticationToken`: en endpoints `permitAll` Spring mete un usuario
+  `"anonymousUser"` que cuenta como autenticado, y `Long.valueOf("anonymousUser")` fallaría con un
+  error confuso.
+- Sin usuario lanza `IllegalStateException`: llamar a `idUser()` desde un endpoint sin proteger es un
+  error de programación, no del cliente.
+
 ---
 
 ## 9. Swagger y pruebas a mano

@@ -28,6 +28,8 @@ public interface ProgramMapper {
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "routines", ignore = true)
+    // - user: el dueño lo pone el servicio a partir del JWT, nunca viene del request
+    @Mapping(target = "user", ignore = true)
     ProgramEntity toEntity(ProgramRequest request);
 
     // MapStruct reutiliza toResponse() internamente para mapear cada elemento de la lista.

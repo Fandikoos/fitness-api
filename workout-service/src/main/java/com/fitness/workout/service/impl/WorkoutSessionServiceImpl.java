@@ -9,6 +9,8 @@ import com.fitness.workout.mapper.LoggedSetMapper;
 import com.fitness.workout.mapper.WorkoutSessionMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
 import com.fitness.workout.repository.RoutineRepository;
+import com.fitness.workout.repository.UserRepository;
+import com.fitness.workout.security.CurrentUser;
 import com.fitness.workout.repository.WorkoutSessionRepository;
 import com.fitness.workout.service.WorkoutSessionService;
 import com.fitness.workout.util.ListUtils;
@@ -34,16 +36,24 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     private final ExerciseTemplateRepository exerciseTemplateRepository;
     private final LoggedSetMapper loggedSetMapper;
     private final WorkoutSessionValidator workoutSessionValidator;
+    private final UserRepository userRepository;
+    private final CurrentUser currentUser;
 
 
     @Override
     public WorkoutSessionResponse createWorkoutSession(WorkoutSessionRequest workoutSessionRequest) {
-        workoutSessionValidator.validateForCreate(workoutSessionRequest);
+        Long userId = currentUser.idUser();
 
-        RoutineEntity routine = routineRepository.findById(workoutSessionRequest.routineId())
+        // Primero el dueño (404) y luego la regla de negocio (409): al revés, un 409 sobre la
+        // rutina de otro usuario le confirmaría que existe y que entrenó ese día.
+        RoutineEntity routine = routineRepository.findByIdAndProgramUserId(workoutSessionRequest.routineId(), userId)
                 .orElseThrow(() -> new EntityNotFoundException("No se encontró la rutina con id: " + workoutSessionRequest.routineId()));
 
+        workoutSessionValidator.validateForCreate(workoutSessionRequest);
+
         WorkoutSessionEntity workoutSessionEntity = workoutSessionMapper.toEntity(workoutSessionRequest);
+        // El dueño sale del JWT. getReferenceById: proxy sin SELECT, para la FK basta el id.
+        workoutSessionEntity.setUser(userRepository.getReferenceById(userId));
         workoutSessionEntity.setRoutine(routine);
         workoutSessionEntity.setRoutineName(routine.getName());
         addExercisesToWorkoutSession(workoutSessionEntity, workoutSessionRequest.exercises());
@@ -55,7 +65,8 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     @Override
     @Transactional(readOnly = true)
     public List<WorkoutSessionResponse> getBySessionDate(LocalDate sessionDateFrom, LocalDate sessionDateTo) {
-        List<WorkoutSessionEntity> workoutSessions = workoutSessionRepository.findBySessionDateBetweenOrderBySessionDateDesc(sessionDateFrom, sessionDateTo);
+        List<WorkoutSessionEntity> workoutSessions = workoutSessionRepository
+                .findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(currentUser.idUser(), sessionDateFrom, sessionDateTo);
         if (ListUtils.isNullOrEmpty(workoutSessions)) {
             return List.of();
         }
@@ -65,7 +76,8 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     @Override
     @Transactional(readOnly = true)
     public WorkoutSessionResponse getById(Long id) {
-       WorkoutSessionEntity workoutSessionEntity = workoutSessionRepository.findById(id)
+       // Vacío tanto si no existe como si es de otro usuario → mismo 404, no revela nada.
+       WorkoutSessionEntity workoutSessionEntity = workoutSessionRepository.findByIdAndUserId(id, currentUser.idUser())
                .orElseThrow(() -> new EntityNotFoundException("No se encontro la sesión de entrenamiento con id: " + id));
        return workoutSessionMapper.toResponse(workoutSessionEntity);
     }
@@ -75,13 +87,14 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     public Optional<WorkoutSessionResponse> getLatestWorkoutSessionByRoutineId(Long routineId) {
         // Optional.map transforma la entidad en response si existe, o propaga el vacío.
         // El controller mapea vacío → 204, presente → 200.
-        return workoutSessionRepository.findFirstByRoutineIdOrderBySessionDateDesc(routineId)
+        // Con la rutina de otro usuario también sale vacío (204), igual que con una sin sesiones.
+        return workoutSessionRepository.findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(currentUser.idUser(), routineId)
                 .map(workoutSessionMapper::toResponse);
     }
 
     @Override
     public void delete(Long id) {
-        if (!workoutSessionRepository.existsById(id)) {
+        if (!workoutSessionRepository.existsByIdAndUserId(id, currentUser.idUser())) {
            throw new EntityNotFoundException("No se encontro la sesion de entrenamiento con id: " + id);
         }
         workoutSessionRepository.deleteById(id);

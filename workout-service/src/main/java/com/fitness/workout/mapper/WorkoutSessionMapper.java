@@ -36,6 +36,8 @@ public interface WorkoutSessionMapper {
     // ExerciseTemplateEntity en la BD y enlazar la relación con la sesión.
     // Al ignorarlo, @Builder.Default deja la lista inicializada (vacía) en vez de null.
     @Mapping(target = "exercises", ignore = true)
+    // user: el dueño lo pone el servicio a partir del JWT, nunca viene del request
+    @Mapping(target = "user", ignore = true)
     WorkoutSessionEntity toEntity(WorkoutSessionRequest request);
 
     // MapStruct reutiliza toResponse() internamente para mapear cada elemento de la lista.

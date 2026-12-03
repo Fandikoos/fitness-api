@@ -8,8 +8,11 @@ import com.fitness.workout.mapper.LoggedSetMapper;
 import com.fitness.workout.mapper.WorkoutSessionMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
 import com.fitness.workout.repository.RoutineRepository;
+import com.fitness.workout.repository.UserRepository;
 import com.fitness.workout.repository.WorkoutSessionRepository;
+import com.fitness.workout.security.CurrentUser;
 import com.fitness.workout.validation.WorkoutSessionValidator;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -57,8 +60,23 @@ class WorkoutSessionServiceImplTest {
     @Mock
     private WorkoutSessionValidator workoutSessionValidator;
 
+    @Mock
+    private UserRepository userRepository;
+
+    // Se mockea: el test no necesita un SecurityContext real, solo "quién soy".
+    @Mock
+    private CurrentUser currentUser;
+
     @InjectMocks
     private WorkoutSessionServiceImpl workoutSessionService;
+
+    private static final Long USER_ID = 1L;
+
+    // lenient: Mockito estricto fallaría por "stubbing innecesario" en tests que no lo usan.
+    @BeforeEach
+    void setUp() {
+        lenient().when(currentUser.idUser()).thenReturn(USER_ID);
+    }
 
     // --- createWorkoutSession ---
 
@@ -72,8 +90,10 @@ class WorkoutSessionServiceImplTest {
                 .numberSet(1).weightKg(new BigDecimal("80.00")).reps(8).build();
         ExerciseTemplateEntity template = buildTemplate(1L, "Press Banca");
         WorkoutSessionResponse expectedResponse = buildResponse(1L, "Push Day");
+        UserEntity owner = UserEntity.builder().id(USER_ID).build();
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(routine));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(routine));
+        when(userRepository.getReferenceById(USER_ID)).thenReturn(owner);
         when(workoutSessionMapper.toEntity(request)).thenReturn(entity);
         when(exerciseTemplateRepository.findAllById(List.of(1L))).thenReturn(List.of(template));
         when(loggedSetMapper.toEntity(any(LoggedSetRequest.class))).thenReturn(setEntity);
@@ -83,6 +103,8 @@ class WorkoutSessionServiceImplTest {
         WorkoutSessionResponse result = workoutSessionService.createWorkoutSession(request);
 
         assertThat(result).isEqualTo(expectedResponse);
+        // El dueño de la sesión es el usuario del token
+        assertThat(entity.getUser()).isSameAs(owner);
         // Verificamos que el validador se invoocó antes de persistir
         verify(workoutSessionValidator).validateForCreate(request);
         verify(workoutSessionRepository).save(entity);
@@ -92,6 +114,9 @@ class WorkoutSessionServiceImplTest {
     void should_throwConflictException_when_sessionAlreadyExistsForRoutineAndDate() {
         WorkoutSessionRequest request = buildRequest(1L, LocalDate.now());
 
+        // La rutina es del usuario (si no, saldría 404 antes de llegar al validador)
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID))
+                .thenReturn(Optional.of(buildRoutine(1L, "Push Day")));
         // El validador lanza ConflictException (409) si ya existe sesión para esa rutina ese día
         doThrow(new ConflictException("Ya existe una sesión para esa rutina en esa fecha"))
                 .when(workoutSessionValidator).validateForCreate(request);
@@ -99,8 +124,7 @@ class WorkoutSessionServiceImplTest {
         assertThatThrownBy(() -> workoutSessionService.createWorkoutSession(request))
                 .isInstanceOf(ConflictException.class);
 
-        // Si el validador lanza, no debe llegar a consultar la BD ni a guardar nada
-        verify(routineRepository, never()).findById(any());
+        // Si el validador lanza, no se guarda nada
         verify(workoutSessionRepository, never()).save(any());
     }
 
@@ -108,12 +132,15 @@ class WorkoutSessionServiceImplTest {
     void should_throwEntityNotFoundException_when_routineNotFoundOnCreate() {
         WorkoutSessionRequest request = buildRequest(99L, LocalDate.now());
 
-        when(routineRepository.findById(99L)).thenReturn(Optional.empty());
+        // Vacío = no existe o es de otro usuario: en ambos casos 404
+        when(routineRepository.findByIdAndProgramUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> workoutSessionService.createWorkoutSession(request))
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("99");
 
+        // El 404 va antes que la regla de negocio: no se llega a validar ni a guardar
+        verify(workoutSessionValidator, never()).validateForCreate(any());
         verify(workoutSessionRepository, never()).save(any());
     }
 
@@ -123,7 +150,7 @@ class WorkoutSessionServiceImplTest {
         RoutineEntity routine = buildRoutine(1L, "Push Day");
         WorkoutSessionEntity entity = buildSessionEntity(null);
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(routine));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(routine));
         when(workoutSessionMapper.toEntity(request)).thenReturn(entity);
         // Lista vacía → el template con id 1L no existe en el catálogo
         when(exerciseTemplateRepository.findAllById(List.of(1L))).thenReturn(Collections.emptyList());
@@ -144,7 +171,7 @@ class WorkoutSessionServiceImplTest {
         WorkoutSessionEntity entity = buildSessionEntity(1L);
         WorkoutSessionResponse response = buildResponse(1L, "Push Day");
 
-        when(workoutSessionRepository.findBySessionDateBetweenOrderBySessionDateDesc(from, to))
+        when(workoutSessionRepository.findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(USER_ID, from, to))
                 .thenReturn(List.of(entity));
         when(workoutSessionMapper.toResponseList(anyList())).thenReturn(List.of(response));
 
@@ -159,7 +186,7 @@ class WorkoutSessionServiceImplTest {
         LocalDate from = LocalDate.now().minusDays(7);
         LocalDate to = LocalDate.now();
 
-        when(workoutSessionRepository.findBySessionDateBetweenOrderBySessionDateDesc(from, to))
+        when(workoutSessionRepository.findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(USER_ID, from, to))
                 .thenReturn(Collections.emptyList());
 
         List<WorkoutSessionResponse> result = workoutSessionService.getBySessionDate(from, to);
@@ -176,7 +203,7 @@ class WorkoutSessionServiceImplTest {
         WorkoutSessionEntity entity = buildSessionEntity(1L);
         WorkoutSessionResponse expectedResponse = buildResponse(1L, "Push Day");
 
-        when(workoutSessionRepository.findById(1L)).thenReturn(Optional.of(entity));
+        when(workoutSessionRepository.findByIdAndUserId(1L, USER_ID)).thenReturn(Optional.of(entity));
         when(workoutSessionMapper.toResponse(entity)).thenReturn(expectedResponse);
 
         WorkoutSessionResponse result = workoutSessionService.getById(1L);
@@ -187,7 +214,7 @@ class WorkoutSessionServiceImplTest {
 
     @Test
     void should_throwEntityNotFoundException_when_sessionNotFoundById() {
-        when(workoutSessionRepository.findById(99L)).thenReturn(Optional.empty());
+        when(workoutSessionRepository.findByIdAndUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> workoutSessionService.getById(99L))
                 .isInstanceOf(EntityNotFoundException.class)
@@ -201,7 +228,7 @@ class WorkoutSessionServiceImplTest {
         WorkoutSessionEntity entity = buildSessionEntity(1L);
         WorkoutSessionResponse expectedResponse = buildResponse(1L, "Push Day");
 
-        when(workoutSessionRepository.findFirstByRoutineIdOrderBySessionDateDesc(1L))
+        when(workoutSessionRepository.findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(USER_ID, 1L))
                 .thenReturn(Optional.of(entity));
         when(workoutSessionMapper.toResponse(entity)).thenReturn(expectedResponse);
 
@@ -213,7 +240,7 @@ class WorkoutSessionServiceImplTest {
 
     @Test
     void should_returnEmpty_when_noSessionExistsForRoutine() {
-        when(workoutSessionRepository.findFirstByRoutineIdOrderBySessionDateDesc(99L))
+        when(workoutSessionRepository.findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(USER_ID, 99L))
                 .thenReturn(Optional.empty());
 
         Optional<WorkoutSessionResponse> result = workoutSessionService.getLatestWorkoutSessionByRoutineId(99L);
@@ -227,7 +254,7 @@ class WorkoutSessionServiceImplTest {
 
     @Test
     void should_deleteSession_when_idExists() {
-        when(workoutSessionRepository.existsById(1L)).thenReturn(true);
+        when(workoutSessionRepository.existsByIdAndUserId(1L, USER_ID)).thenReturn(true);
 
         workoutSessionService.delete(1L);
 
@@ -236,7 +263,7 @@ class WorkoutSessionServiceImplTest {
 
     @Test
     void should_throwEntityNotFoundException_when_deletingNonExistentSession() {
-        when(workoutSessionRepository.existsById(99L)).thenReturn(false);
+        when(workoutSessionRepository.existsByIdAndUserId(99L, USER_ID)).thenReturn(false);
 
         assertThatThrownBy(() -> workoutSessionService.delete(99L))
                 .isInstanceOf(EntityNotFoundException.class)
