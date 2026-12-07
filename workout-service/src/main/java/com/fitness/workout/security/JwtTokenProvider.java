@@ -38,6 +38,7 @@ public class JwtTokenProvider {
                 // El id y no el email: el id no cambia nunca.
                 .subject(user.getId().toString())
                 .claim("email", user.getUsername())
+                .claim("displayName", user.getDisplayName())
                 // Sin prefijo ROLE_ (lo pone el converter de JwtConfig) y en lista por si hay varios.
                 .claim("roles", List.of(user.getRole().name()))
                 .issuedAt(now)
