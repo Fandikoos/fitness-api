@@ -4,9 +4,11 @@ import com.fitness.workout.dto.ExerciseTemplateRequest;
 import com.fitness.workout.dto.ExerciseTemplateResponse;
 import com.fitness.workout.entity.ExerciseTemplateEntity;
 import com.fitness.workout.enums.MuscleGroup;
+import com.fitness.workout.exception.ConflictException;
 import com.fitness.workout.exception.EntityNotFoundException;
 import com.fitness.workout.mapper.ExerciseTemplateMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
+import com.fitness.workout.validation.ExerciseTemplateValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -32,6 +34,9 @@ class ExerciseTemplateServiceImplTest {
 
     @Mock
     private ExerciseTemplateMapper exerciseTemplateMapper;
+
+    @Mock
+    private ExerciseTemplateValidator exerciseTemplateValidator;
 
     @InjectMocks
     private ExerciseTemplateServiceImpl exerciseTemplateService;
@@ -133,6 +138,7 @@ class ExerciseTemplateServiceImplTest {
 
         exerciseTemplateService.delete(1L);
 
+        verify(exerciseTemplateValidator).validateForDelete(1L);
         verify(exerciseTemplateRepository).deleteById(1L);
     }
 
@@ -143,6 +149,20 @@ class ExerciseTemplateServiceImplTest {
         assertThatThrownBy(() -> exerciseTemplateService.delete(99L))
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("99");
+
+        verify(exerciseTemplateRepository, never()).deleteById(any());
+        // El 404 va antes que la regla de negocio: ni se cuentan usos.
+        verifyNoInteractions(exerciseTemplateValidator);
+    }
+
+    @Test
+    void should_throwConflictException_when_deletingTemplateInUse() {
+        when(exerciseTemplateRepository.existsById(1L)).thenReturn(true);
+        doThrow(new ConflictException("El ejercicio se usa en 2 rutinas y no se puede borrar"))
+                .when(exerciseTemplateValidator).validateForDelete(1L);
+
+        assertThatThrownBy(() -> exerciseTemplateService.delete(1L))
+                .isInstanceOf(ConflictException.class);
 
         verify(exerciseTemplateRepository, never()).deleteById(any());
     }

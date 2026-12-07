@@ -158,10 +158,26 @@ Response HTTP con el status y body correctos
 | HTTP Status | Cuándo usarlo | Excepción de dominio |
 |---|---|---|
 | 400 Bad Request | Formato del request inválido (campo vacío, tipo incorrecto) | `MethodArgumentNotValidException` (Spring) |
+| 403 Forbidden | Autenticado pero sin el rol necesario | `AccessDeniedException` (la lanza `@PreAuthorize`, ver [`spring-security.md` § 11](spring-security.md)) |
 | 404 Not Found | Entidad no encontrada | `EntityNotFoundException` |
-| 409 Conflict | Recurso ya existe (duplicado en BD) | `ResourceAlreadyExistsException` |
+| 409 Conflict | Choca con el estado de la BD (duplicado, recurso en uso) | `ConflictException` |
+| 409 Conflict (red de seguridad) | Una constraint de la BD falla sin validación previa | `DataIntegrityViolationException` → mensaje genérico |
 | 422 Unprocessable Entity | Request bien formado pero viola una regla de negocio | `BusinessValidationException` |
 | 500 Internal Server Error | Error inesperado no controlado | cualquier excepción no manejada |
+
+### Comprobar antes vs dejar que falle la FK
+
+Borrar un ejercicio del catálogo que está en una rutina o una sesión lo impediría igualmente la FK, pero
+el cliente recibiría *"La operación viola una restricción de integridad de datos"*, que no dice qué pasa.
+Por eso `ExerciseTemplateValidator.validateForDelete` cuenta los usos **antes** de borrar y lanza
+`ConflictException("El ejercicio se usa en 2 rutinas y 5 sesiones registradas y no se puede borrar")`:
+un mensaje que el front puede enseñar tal cual.
+
+El handler de `DataIntegrityViolationException` se queda como **red de seguridad** para los casos que no
+validamos antes (o carreras entre la comprobación y el borrado). Regla: si un conflicto es **esperable**
+en el uso normal, se valida antes con un mensaje propio; la red es solo para lo imprevisto.
+
+Orden en el servicio: **404 → 409 → borrar**. No tiene sentido contar usos de algo que no existe.
 
 La diferencia entre **400 y 422** es importante:
 - 400 → el cliente envió datos mal formados (campo requerido vacío, JSON inválido).

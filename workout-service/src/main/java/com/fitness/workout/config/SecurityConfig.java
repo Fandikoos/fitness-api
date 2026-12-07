@@ -8,6 +8,7 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -24,10 +25,13 @@ import org.springframework.security.web.SecurityFilterChain;
  * @EnableWebSecurity + nuestra SecurityFilterChain como @Bean sustituyen a la cadena por
  * defecto de Spring Boot (que protegía todo con form login).
  *
- * Guía completa: docs/spring-security.md (§ 3 la cadena, § 4 errores 401/403).
+ * Guía completa: docs/spring-security.md (§ 3 la cadena, § 4 errores 401/403, § 11 roles).
  */
 @Configuration
 @EnableWebSecurity
+// Activa @PreAuthorize. Reparto: esta cadena solo decide público vs autenticado; las reglas de ROL
+// van en cada endpoint, pegadas al código que protegen (docs/spring-security.md § 11).
+@EnableMethodSecurity
 public class SecurityConfig {
 
     private static final String[] PUBLIC_PATHS = {
