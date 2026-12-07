@@ -65,4 +65,8 @@ public class SecurityUser implements UserDetails {
     public Role getRole() {
         return user.getRole();
     }
+
+    public String getDisplayName() {
+        return user.getDisplayName();
+    }
 }
