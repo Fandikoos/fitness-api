@@ -11,6 +11,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import com.fitness.workout.security.JsonAccessDeniedHandler;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -32,6 +34,7 @@ public class GlobalExceptionHandler {
     private static final String BAD_REQUEST = "Bad Request";
     private static final String CONFLICT = "Conflict";
     private static final String UNAUTHORIZED = "Unauthorized";
+    private static final String FORBIDDEN = "Forbidden";
     private static final String NOT_FOUND = "Not Found";
     private static final String NO_CONTENT = "No Content";
     private static final String UNPROCESSABLE_ENTITY = "Unprocessable Entity";
@@ -107,6 +110,23 @@ public class GlobalExceptionHandler {
                 extractPath(request)
         );
         return new ResponseEntity<>(errorResponse, HttpStatus.UNAUTHORIZED);
+    }
+
+    // 403 de @PreAuthorize: se lanza DENTRO del controller (no en un filtro), así que llega aquí.
+    // Sin este handler lo atraparía handleUnexpectedException y saldría un 500.
+    // Mismo mensaje que JsonAccessDeniedHandler (docs/spring-security.md § 11).
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleAccessDenied(
+            AccessDeniedException ex, WebRequest request) {
+        ErrorResponse errorResponse = new ErrorResponse(
+                HttpStatus.FORBIDDEN.value(),
+                FORBIDDEN,
+                JsonAccessDeniedHandler.FORBIDDEN_MESSAGE,
+                null,
+                Instant.now(),
+                extractPath(request)
+        );
+        return new ResponseEntity<>(errorResponse, HttpStatus.FORBIDDEN);
     }
 
     // 422 Unprocessable Entity: el request está bien formado (no es un 400),

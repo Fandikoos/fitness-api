@@ -7,8 +7,8 @@ Todo lo específico del token (qué es un JWT, firma, secreto, login, roles, ref
 **[`jwt.md`](jwt.md)**. Este documento cubre lo general.
 
 > **Estado actual:** login con `POST /auth/login` → **JWT**; el resto de endpoints exigen
-> `Authorization: Bearer <token>`. Los programas y sesiones todavía **no tienen dueño**
-> (cualquier usuario autenticado ve todo).
+> `Authorization: Bearer <token>`. Programas y sesiones tienen dueño (cada usuario ve solo lo suyo).
+> El catálogo de ejercicios lo lee cualquiera, pero solo un **ADMIN** lo modifica (`@PreAuthorize`, § 11).
 
 ---
 
@@ -257,13 +257,15 @@ peticiones "tipo API" (según `Accept`, `X-Requested-With` o si llevan token). C
 |---|---|---|
 | Ruta protegida sin token | **401** | `ExceptionTranslationFilter` → `JsonAuthenticationEntryPoint` |
 | Token manipulado, caducado o mal formado | **401** | `BearerTokenAuthenticationFilter` → `JsonAuthenticationEntryPoint` |
-| Autenticado sin el rol necesario | **403** | `ExceptionTranslationFilter` → `JsonAccessDeniedHandler` |
+| Sin el rol necesario, regla **por URL** (`authorizeHttpRequests`) | **403** | `ExceptionTranslationFilter` → `JsonAccessDeniedHandler` |
+| Sin el rol necesario, regla **por método** (`@PreAuthorize`) | **403** | `GlobalExceptionHandler` (se lanza **dentro** del controller, § 11) |
 | Login con credenciales malas | **401** | `GlobalExceptionHandler` (se lanza **dentro** de un controller) |
 | Registro / login con datos inválidos | **400** | `GlobalExceptionHandler` |
 | Registro con email existente | **409** | `GlobalExceptionHandler` |
 
-> Hoy ninguna ruta exige un rol, así que el 403 aún no salta en la API real. Llegará con
-> "Restringir la escritura del catálogo a administradores".
+> Hoy todas las reglas de rol del proyecto son `@PreAuthorize`, así que el 403 real lo escribe el
+> `GlobalExceptionHandler`. `JsonAccessDeniedHandler` se queda como red para cualquier regla por URL futura;
+> los dos usan el mismo mensaje (`JsonAccessDeniedHandler.FORBIDDEN_MESSAGE`).
 
 ---
 
@@ -381,8 +383,10 @@ que aplica CORS en el `DispatcherServlet`, **después** de la seguridad: el pref
 | `AuthServiceImplTest` | Unitario (Mockito) | Registro (qué se guarda) y login (token o excepción, sin capturarla) |
 | `UserValidatorTest` | Unitario | Email libre / duplicado |
 | `UserDetailsServiceImplTest` | Unitario | Traducción a `UserDetails`, normalización, `UsernameNotFoundException` |
-| `JsonAccessDeniedHandlerTest` | Unitario (`MockHttpServletRequest/Response`) | 403 con `ErrorResponse` (aún no hay rutas con rol para probarlo de verdad) |
+| `JsonAccessDeniedHandlerTest` | Unitario (`MockHttpServletRequest/Response`) | 403 con `ErrorResponse` desde un filtro (camino de las reglas por URL) |
 | `SecurityIntegrationTest` | Integración (`@SpringBootTest` + MockMvc + Testcontainers) | Cadena de filtros real: 401/200, registro, login, JWT ([`jwt.md` § 10](jwt.md#10-tests)), preflight CORS, spec de Swagger |
+| `OwnershipIntegrationTest` | Integración | Un usuario no ve ni toca los programas, rutinas y sesiones de otro (404) |
+| `CatalogAuthorizationIntegrationTest` | Integración | Catálogo: USER lee (200) pero no escribe (403 con `ErrorResponse`); ADMIN crea (201) |
 
 - **MockMvc** no arranca un servidor, pero **sí** pasa por los filtros: un 401 aquí es el que vería un cliente.
 - **`@Transactional`** en la clase de integración hace rollback tras cada test (MockMvc corre en el mismo
@@ -476,12 +480,105 @@ La primera versión (tarjeta "Añadir usuarios y Spring Security con HTTP Basic"
 
 ---
 
-## 11. Qué viene después
+## 11. Autorización por rol: `@PreAuthorize` en cada endpoint
 
-- **Asociar programas y sesiones a cada usuario**: el id sale de `authentication.getName()` (claim `sub`);
-  filtrar los datos por dueño (autorización → 403/404).
-- **Restringir la escritura del catálogo a administradores**: `hasRole("ADMIN")` en `authorizeHttpRequests`
-  o `@PreAuthorize`. Estrenará el `JsonAccessDeniedHandler` (403).
+El catálogo (`/exercise-templates`) es compartido: si cualquiera pudiera borrar "Press banca", se lo
+quitaría a todos. Regla: **leer** (`GET`) cualquier usuario autenticado; **crear, editar y borrar** solo `ADMIN`.
+
+🎪 La pulsera "General" te deja ver el escenario; solo la de "Staff" te deja subir a montarlo.
+
+### Dos sitios donde poner la regla
+
+| | Por URL (`SecurityFilterChain`) | Por método (`@PreAuthorize`) ✅ |
+|---|---|---|
+| Cómo | `.requestMatchers(HttpMethod.POST, ".../exercise-templates/**").hasRole("ADMIN")` | `@PreAuthorize("hasRole('ADMIN')")` encima del método |
+| Dónde se lee | En `SecurityConfig`, lejos del controller | Junto al `@PostMapping` que protege |
+| Si cambias la URL o el método HTTP | La regla deja de encajar **sin avisar** → endpoint abierto | La regla viaja con el método |
+| Endpoint nuevo en el futuro | Hay que acordarse de ir a `SecurityConfig` | Lo ves al copiar el endpoint de al lado |
+| Quién responde el 403 | `JsonAccessDeniedHandler` (filtro) | `GlobalExceptionHandler` (ver abajo) |
+
+**Elegida: por método, en el controller.** Al leer `ExerciseTemplateController` se ve qué endpoint exige
+qué rol, y es la opción más difícil de olvidar cuando dentro de seis meses añadas otro endpoint al catálogo.
+`SecurityConfig` se queda con lo **general** (rutas públicas vs `authenticated()`); los **roles**, en cada endpoint.
+
+¿Controller o servicio? En el servicio protegería también a cualquier otro llamante futuro de ese método,
+pero el controller es donde está el contrato HTTP (y el `@ApiResponse(403)`), así que se ve más claro qué
+endpoint está protegido. Si algún día un servicio se reutiliza desde otro sitio (un consumer de Kafka, un job),
+se reconsidera.
+
+### Cómo se activa
+
+1. `@EnableMethodSecurity` en `SecurityConfig`. Sin ella, `@PreAuthorize` **se ignora en silencio** (el
+   endpoint queda abierto). Por eso los tests de 403 son obligatorios.
+2. En cada endpoint de escritura:
+
+```java
+@Operation(summary = "Crear un nuevo ejercicio en el catálogo")
+@ApiResponse(responseCode = "201", description = "Ejercicio creado correctamente")
+@ApiResponse(responseCode = "403", description = "Solo un administrador puede modificar el catálogo")
+@PreAuthorize("hasRole('ADMIN')")
+@PostMapping
+public ResponseEntity<ExerciseTemplateResponse> create(...)
+```
+
+`hasRole('ADMIN')` busca la authority `ROLE_ADMIN`, que `JwtConfig` saca del claim `roles` del token
+([`jwt.md` § 8](jwt.md#8-roles-del-claim-a-las-authorities)). El rol va **dentro del JWT**: si promocionas a
+alguien a ADMIN, tiene que volver a hacer login para que su token nuevo lo lleve.
+
+### Cómo funciona por dentro
+
+`@EnableMethodSecurity` envuelve el controller en un **proxy** (AOP, como `@Transactional`). Antes de entrar
+al método, el proxy evalúa la expresión con el `Authentication` del `SecurityContext`; si no cumple, lanza
+`AuthorizationDeniedException` (subclase de `AccessDeniedException`) y **el método no llega a ejecutarse**.
+
+```
+Filtros (autenticado ✔) → DispatcherServlet → proxy @PreAuthorize ──✘──► AccessDeniedException
+                                                    │                          │
+                                                    ✔                          ▼
+                                                    ▼              GlobalExceptionHandler → 403
+                                              create(...) real
+```
+
+### Por qué el 403 lo responde el `GlobalExceptionHandler`
+
+A diferencia de las reglas por URL (§ 4), aquí la excepción nace **dentro** del `DispatcherServlet`, así
+que la ve el `@RestControllerAdvice`. Sin un handler propio, la atraparía el de `Exception.class` → **500**.
+Por eso hay `handleAccessDenied` → 403, con el mismo mensaje que `JsonAccessDeniedHandler`: el cliente
+recibe el mismo JSON venga el 403 de donde venga.
+
+> ⚠️ Siempre que haya un `@ExceptionHandler(Exception.class)` y uses `@PreAuthorize`, necesitas el handler
+> de `AccessDeniedException`. Es un error típico: el test de 403 lo detecta al instante.
+
+### Checklist para un endpoint con rol
+
+- `@PreAuthorize("hasRole('...')")` en el método del controller (literal, sin constantes: se lee qué exige).
+- `@ApiResponse(responseCode = "403", ...)` para que Swagger lo documente.
+- Test de integración con `jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))` → 403 y con
+  `ROLE_ADMIN` → 2xx (modelo: `CatalogAuthorizationIntegrationTest`). Ojo: `jwt()` a secas trae `SCOPE_read`,
+  que no es ningún rol.
+- **No** añadir la ruta a `SecurityConfig`: ahí solo van las públicas.
+
+### Cómo se consigue un ADMIN
+
+Por la API no se puede: el registro siempre crea `USER` (si no, cualquiera se haría admin a sí mismo).
+**Decisión actual:** no hay mecanismo automático (ni `ApplicationRunner` ni seed en Flyway); hay un único
+usuario que se promociona a mano en la BD local:
+
+```sql
+UPDATE users SET role = 'ADMIN' WHERE email = '<tu-email>';
+```
+
+Después hay que **volver a hacer login**: el rol va dentro del JWT y el token antiguo sigue diciendo `USER`
+hasta que caduque.
+
+> Si algún día hay un entorno compartido o de producción, esto se queda corto: la opción natural es un
+> `ApplicationRunner` que promociona el email de la variable de entorno `ADMIN_EMAIL` al arrancar (sin
+> contraseñas en el repo).
+
+---
+
+## 12. Qué viene después
+
 - **Login y registro en Angular**: dónde guardar el token ([`jwt.md` § 12](jwt.md#12-limitaciones-y-siguientes-pasos)).
 
 ## Referencias
@@ -489,4 +586,5 @@ La primera versión (tarjeta "Añadir usuarios y Spring Security con HTTP Basic"
 - Spring Security → *Servlet Applications → Architecture* (filtros, `DelegatingFilterProxy`, `SecurityFilterChain`)
 - *Authentication → Password Storage* (`DelegatingPasswordEncoder`, BCrypt)
 - *Authorization → Handling Security Exceptions* (`ExceptionTranslationFilter`, entry point, access denied)
+- *Authorization → Method Security* (`@EnableMethodSecurity`, `@PreAuthorize`)
 - *Testing → Servlet* (`jwt()`, `@WithMockUser`)

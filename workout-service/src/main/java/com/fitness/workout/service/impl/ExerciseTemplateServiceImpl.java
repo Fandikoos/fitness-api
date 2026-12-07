@@ -11,6 +11,7 @@ import com.fitness.workout.mapper.ExerciseTemplateMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
 import com.fitness.workout.service.ExerciseTemplateService;
 import com.fitness.workout.util.ListUtils;
+import com.fitness.workout.validation.ExerciseTemplateValidator;
 import lombok.AllArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,6 +34,7 @@ public class ExerciseTemplateServiceImpl implements ExerciseTemplateService {
 
     private final ExerciseTemplateRepository exerciseTemplateRepository;
     private final ExerciseTemplateMapper exerciseTemplateMapper;
+    private final ExerciseTemplateValidator exerciseTemplateValidator;
 
     @Override
     public ExerciseTemplateResponse create(ExerciseTemplateRequest request) {
@@ -103,6 +105,8 @@ public class ExerciseTemplateServiceImpl implements ExerciseTemplateService {
             throw new EntityNotFoundException(
                     "No se encontró el ejercicio con id: " + id);
         }
+        // Después del 404: no tiene sentido contar usos de un ejercicio que no existe.
+        exerciseTemplateValidator.validateForDelete(id);
         exerciseTemplateRepository.deleteById(id);
     }
 }

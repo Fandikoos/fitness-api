@@ -1,6 +1,6 @@
 ---
 name: new-endpoint
-description: Use when creating or modifying a REST endpoint in fitness-api (controller, DTO, service, validator, mapper, or Flyway migration). Covers the full layered pattern: records as DTOs, MapStruct mappers, dedicated validator classes, service interface + impl, OpenAPI annotations, GlobalExceptionHandler — never try/catch in controllers — and adding the request to the Gym Tracker Postman collection.
+description: Use when creating or modifying a REST endpoint in fitness-api (controller, DTO, service, validator, mapper, or Flyway migration). Covers the full layered pattern: records as DTOs, MapStruct mappers, dedicated validator classes, service interface + impl, OpenAPI annotations, role-based authorization with @PreAuthorize, GlobalExceptionHandler — never try/catch in controllers — and adding the request to the Gym Tracker Postman collection.
 ---
 
 # New Endpoint — fitness-api pattern checklist
@@ -51,6 +51,22 @@ Read `references/example-workout-session.md` for a full end-to-end walkthrough w
 - For `Optional` responses: use `.map(ResponseEntity::ok).orElse(ResponseEntity.noContent().build())`.
 - Model: `WorkoutSessionController`.
 
+### 5.1 Authorization (who may call it)
+
+Decide for **each** endpoint which of these it is:
+
+| Case | What to do | Example |
+|---|---|---|
+| Public (no token) | Add the path to `PUBLIC_PATHS` in `SecurityConfig` | `/auth/**` |
+| Any authenticated user, own data | Nothing in the controller; filter by owner **in the query** via `CurrentUser.idUser()` (404 for others' data) | Programs, sessions |
+| Requires a role | `@PreAuthorize("hasRole('ADMIN')")` on the controller method + `@ApiResponse(responseCode = "403", ...)` | Catalog writes (`ExerciseTemplateController`) |
+
+- Role rules go **on the endpoint method** with `@PreAuthorize` (enabled by `@EnableMethodSecurity`), **never** as `requestMatchers(...).hasRole(...)` in `SecurityConfig`: the rule must sit next to the code it protects. `SecurityConfig` only decides public vs authenticated.
+- Write the expression literally (`"hasRole('ADMIN')"`), no constants — the point is reading what the endpoint requires at a glance.
+- Don't handle the 403 yourself: `GlobalExceptionHandler.handleAccessDenied` turns the `AccessDeniedException` into a 403 `ErrorResponse`.
+- If a resource mixes rules (e.g. GET for everyone, POST/PUT/DELETE for ADMIN), annotate only the restricted methods.
+- Background and why: `docs/spring-security.md § 11`.
+
 ## 6. Exception handling
 
 Exceptions flow upward and are caught centrally:
@@ -60,6 +76,7 @@ Exceptions flow upward and are caught centrally:
 | `EntityNotFoundException`  | 404  | Lookup by id returns nothing               |
 | `BusinessValidationException` | 422 | Request is self-contradictory              |
 | `ConflictException`        | 409  | Conflicts with existing state in the DB    |
+| `AccessDeniedException`    | 403  | Never thrown by hand — `@PreAuthorize` throws it (see 5.1) |
 
 The `GlobalExceptionHandler` maps each to `ErrorResponse`. **Never** add a new `try/catch` in a controller or service to handle these.
 
@@ -79,6 +96,8 @@ The `GlobalExceptionHandler` maps each to `ErrorResponse`. **Never** add a new `
 - Verify that methods that must NOT be called (e.g. `repository.save`) are never invoked on failure paths with `verify(mock, never()).method(any())`.
 - Build entities via their `@Builder` — `@Builder.Default` initializes collection fields; direct constructors leave them null and cause NPEs.
 - Note: `@WebMvcTest` controller tests do not exist yet in the project. Skip for now or add the first one as a model for future work.
+- **Endpoints with `@PreAuthorize`** also need an integration test (`@SpringBootTest` + MockMvc + Testcontainers, under `test/…/security/`): without the role → 403 with `ErrorResponse`, with the role → 2xx. Use `jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))` / `"ROLE_ADMIN"` — plain `jwt()` only carries `SCOPE_read`. This test is what catches a forgotten `@EnableMethodSecurity` or a missing 403 handler (both fail silently). Model: `CatalogAuthorizationIntegrationTest`.
+- **Owner-scoped endpoints**: add the "user B can't see user A's data → 404" case to `OwnershipIntegrationTest`.
 
 ## 9. Code comments (in Spanish)
 
@@ -98,5 +117,5 @@ Every new or modified endpoint must be reflected in the Postman collection, so i
   - URL with the variable: `{{baseUrl}}/api/workout-service/<resource>` (never `localhost` hardcoded).
   - `Content-Type: application/json` header and a realistic example body (raw JSON) for POST/PUT, valid against the request record's Bean Validation.
   - Description with the relevant status codes (same ones as the `@ApiResponse` annotations).
-- **Auth:** the collection sends `Authorization: Bearer {{accessToken}}` (filled by `Auth → Login`). Protected endpoints inherit it — don't set auth on them. Public endpoints (in `PUBLIC_PATHS`) use `auth: noauth`.
+- **Auth:** the collection sends `Authorization: Bearer {{accessToken}}` (filled by `Auth → Login`). Protected endpoints inherit it — don't set auth on them. Public endpoints (in `PUBLIC_PATHS`) use `auth: noauth`. For role-restricted endpoints, say in the description which role is required (e.g. "Requires ADMIN — 403 otherwise").
 - **Never** put real credentials or tokens in the collection: `{{accessToken}}` stays empty in the stored collection.

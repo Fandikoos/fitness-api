@@ -14,6 +14,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -24,6 +25,10 @@ import java.util.List;
  * Estos endpoints permiten al frontend listar, crear y gestionar
  * los ejercicios disponibles (plantillas) antes de asignarlos a rutinas.
  * Son independientes de cualquier rutina concreta.
+ *
+ * El catálogo es compartido: leer (GET) puede cualquier usuario autenticado; crear, editar y
+ * borrar solo ADMIN. @PreAuthorize va en cada endpoint de escritura (no en SecurityFilterChain)
+ * para que la regla esté junto al código que protege: docs/spring-security.md § 11.
  */
 @Tag(name = "Exercise Templates", description = "Catálogo de ejercicios disponibles para asignar a rutinas")
 @RestController
@@ -39,6 +44,8 @@ public class ExerciseTemplateController {
     @Operation(summary = "Crear un nuevo ejercicio en el catálogo")
     @ApiResponse(responseCode = "201", description = "Ejercicio creado correctamente")
     @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos")
+    @ApiResponse(responseCode = "403", description = "Solo un administrador puede modificar el catálogo")
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping
     public ResponseEntity<ExerciseTemplateResponse> create(@Valid @RequestBody ExerciseTemplateRequest request) {
         ExerciseTemplateResponse response = exerciseTemplateService.create(request);
@@ -72,6 +79,8 @@ public class ExerciseTemplateController {
     @ApiResponse(responseCode = "200", description = "Ejercicio actualizado")
     @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos")
     @ApiResponse(responseCode = "404", description = "Ejercicio no encontrado")
+    @ApiResponse(responseCode = "403", description = "Solo un administrador puede modificar el catálogo")
+    @PreAuthorize("hasRole('ADMIN')")
     @PutMapping("/{id}")
     public ResponseEntity<ExerciseTemplateResponse> update(@PathVariable Long id,
                                                            @Valid @RequestBody ExerciseTemplateRequest request) {
@@ -81,6 +90,9 @@ public class ExerciseTemplateController {
     @Operation(summary = "Eliminar un ejercicio del catálogo")
     @ApiResponse(responseCode = "204", description = "Ejercicio eliminado")
     @ApiResponse(responseCode = "404", description = "Ejercicio no encontrado")
+    @ApiResponse(responseCode = "409", description = "El ejercicio se usa en rutinas o sesiones registradas")
+    @ApiResponse(responseCode = "403", description = "Solo un administrador puede modificar el catálogo")
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
         exerciseTemplateService.delete(id);
