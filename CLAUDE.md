@@ -132,6 +132,10 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - **Swagger**: todo endpoint nuevo tiene `@Operation` y al menos un `@ApiResponse`
 - **Flyway**: si se modifica una entidad que cambia el esquema, acompaña un script `VN__...sql`
 - **Secrets**: ningún valor hardcodeado de credenciales, URLs de producción ni tokens en código
+- **Seguridad de la API**: si el PR toca controllers, servicios, repositorios, DTOs, mappers, entidades,
+  `config/` o `security/`, aplica el checklist `S1`–`S10` de `.claude/skills/security-revision-api/SKILL.md`
+  (léelo entero) y cita el punto incumplido en cada hallazgo (ej. "S2 · API1 BOLA: `findById` sin filtrar por usuario").
+  Bloqueantes: S1, S2, S3 y S5
 
 ## Documentación
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto

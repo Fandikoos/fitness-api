@@ -1,121 +1,127 @@
 ---
 name: new-endpoint
-description: Use when creating or modifying a REST endpoint in fitness-api (controller, DTO, service, validator, mapper, or Flyway migration). Covers the full layered pattern: records as DTOs, MapStruct mappers, dedicated validator classes, service interface + impl, OpenAPI annotations, role-based authorization with @PreAuthorize, GlobalExceptionHandler — never try/catch in controllers — and adding the request to the Gym Tracker Postman collection.
+description: Úsala al crear o modificar un endpoint REST en fitness-api (controller, DTO, servicio, validador, mapper o migración Flyway). Cubre el patrón completo por capas: records como DTOs, mappers de MapStruct, clases de validación dedicadas, servicio interfaz + impl, anotaciones OpenAPI, autorización por roles con @PreAuthorize, filtro de dueño en la consulta, GlobalExceptionHandler (nunca try/catch en los controllers) y añadir la petición a la colección Gym Tracker de Postman.
 ---
 
-# New Endpoint — fitness-api pattern checklist
+# Nuevo endpoint — checklist del patrón de fitness-api
 
-Read `references/example-workout-session.md` for a full end-to-end walkthrough with real code from the project.
+Lee `references/example-workout-session.md` para ver un recorrido completo de punta a punta con código real del proyecto.
+
+Al terminar, repasa el cambio con la skill `security-revision-api` (checklist de seguridad `S1`–`S10`).
 
 ---
 
 ## 1. DTOs (`dto/`)
 
-- Request: a Java **record** with Bean Validation annotations (`@NotNull`, `@Size`, `@PastOrPresent`, …).
-- If the request contains a nested list (e.g. exercises inside a session), annotate it with both `@NotEmpty` and `@Valid` so validations cascade into each element.
-- Response: also a plain record — no Lombok, no JPA references. Expose only what the client needs; never expose the entity directly.
-- Model: `WorkoutSessionRequest` / `WorkoutSessionResponse`.
+- Request: un **record** de Java con anotaciones de Bean Validation (`@NotNull`, `@Size`, `@PastOrPresent`, …).
+- Si el request contiene una lista anidada (ej. los ejercicios de una sesión), anótala con `@NotEmpty` y `@Valid` para que las validaciones se propaguen a cada elemento.
+- El request **nunca** lleva campos que decide el servidor (`userId`, `role`, `id`, `createdAt`…): el dueño sale del JWT.
+- Response: también un record plano, sin Lombok ni referencias JPA. Expón solo lo que necesita el cliente; nunca la entidad directamente.
+- Modelo: `WorkoutSessionRequest` / `WorkoutSessionResponse`.
 
 ## 2. Mapper (`mapper/`)
 
-- Interface annotated with `@Mapper(componentModel = "spring")`.
-- Always include `toResponse(Entity)`, `toEntity(Request)`, and **`toResponseList(List<Entity>)`** — MapStruct reuses the single-item method internally.
-- If a field cannot be derived from the request alone (e.g. it is fetched from the DB in the service, or it is a server-side timestamp), mark it `@Mapping(target = "field", ignore = true)` on `toEntity`.
-- Explain each `ignore` with a brief inline comment: **why** the service sets it, not what it is.
-- Model: `WorkoutSessionMapper`.
+- Interfaz anotada con `@Mapper(componentModel = "spring")`.
+- Incluye siempre `toResponse(Entity)`, `toEntity(Request)` y **`toResponseList(List<Entity>)`**: MapStruct reutiliza internamente el método unitario.
+- Si un campo no se puede sacar solo del request (ej. se busca en la BD desde el servicio, es un timestamp del servidor o es el dueño `user`), márcalo con `@Mapping(target = "campo", ignore = true)` en `toEntity`.
+- Explica cada `ignore` con un comentario breve en línea: **por qué** lo pone el servicio, no qué es.
+- Modelo: `WorkoutSessionMapper`.
 
-## 3. Validator (`validation/`)
+## 3. Validador (`validation/`)
 
-- One `@Component` class per domain. The service calls it; the validator throws the right exception.
-- Use `ConflictException` (→ 409) when the conflict is with existing data (duplicate record, state collision).
-- Use `BusinessValidationException` (→ 422) when the request is internally contradictory but technically well-formed.
-- `EntityNotFoundException` (→ 404) is thrown by the **service**, not the validator (it's a lookup failure, not a business rule).
-- Model: `WorkoutSessionValidator`.
+- Una clase `@Component` por dominio. El servicio la llama; el validador lanza la excepción adecuada.
+- Usa `ConflictException` (→ 409) cuando el conflicto es con datos existentes (registro duplicado, choque de estado).
+- Usa `BusinessValidationException` (→ 422) cuando el request es contradictorio en sí mismo aunque esté bien formado.
+- `EntityNotFoundException` (→ 404) la lanza el **servicio**, no el validador (es un fallo de búsqueda, no una regla de negocio).
+- Modelo: `WorkoutSessionValidator`.
 
-## 4. Service (`service/`)
+## 4. Servicio (`service/`)
 
-- Always a **interface + `Impl`** pair.
-- Class-level `@Transactional` on the `Impl` covers writes by default.
-- Every read-only method must override with `@Transactional(readOnly = true)` — this enables read replicas and disables dirty-checking.
-- When a result may legitimately be absent (not an error), return `Optional<Response>`. The controller maps empty → 204, present → 200. Do **not** throw an exception for an optional result.
-- Model: `WorkoutSessionServiceImpl`.
+- Siempre una pareja **interfaz + `Impl`**.
+- El `@Transactional` a nivel de clase en el `Impl` cubre las escrituras por defecto.
+- Todo método de solo lectura lo sobrescribe con `@Transactional(readOnly = true)`: habilita réplicas de lectura y desactiva el dirty checking.
+- Cuando un resultado puede faltar legítimamente (no es un error), devuelve `Optional<Response>`. El controller mapea vacío → 204 y presente → 200. **No** lances una excepción para un resultado opcional.
+- **Datos con dueño:** obtén el usuario con `currentUser.idUser()` y filtra **en la consulta** (`findByIdAndUserId`, `findByIdAndProgramUserId`…), nunca `findById` + comprobación en Java. Lo ajeno responde 404 con el mismo mensaje que lo inexistente.
+- Los ids de otros recursos que llegan en el request (`routineId`, `programId`) también se cargan con filtro de dueño, y **antes** de llamar al validador (si no, un 409 filtra datos ajenos).
+- Al crear, asigna el dueño desde el JWT: `entity.setUser(userRepository.getReferenceById(currentUser.idUser()))`.
+- Modelo: `WorkoutSessionServiceImpl`.
 
 ## 5. Controller (`controller/`)
 
-- Base path: `ApiConfig.API_BASE_URL + "resource-name"` (never hardcode the prefix).
-- Required OpenAPI annotations on **every** endpoint:
-  - `@Tag(name, description)` on the class.
-  - `@Operation(summary)` on each method.
-  - One `@ApiResponse` per relevant HTTP status code (use the repeatable form, not the `@ApiResponses` wrapper).
-- **Never** use `try/catch` here — `GlobalExceptionHandler` handles all exceptions and returns `ErrorResponse`.
-- For `Optional` responses: use `.map(ResponseEntity::ok).orElse(ResponseEntity.noContent().build())`.
-- Model: `WorkoutSessionController`.
+- Ruta base: `ApiConfig.API_BASE_URL + "nombre-recurso"` (nunca hardcodees el prefijo).
+- Anotaciones OpenAPI obligatorias en **todos** los endpoints:
+  - `@Tag(name, description)` en la clase.
+  - `@Operation(summary)` en cada método.
+  - Un `@ApiResponse` por cada código HTTP relevante (forma repetible, sin el wrapper `@ApiResponses`).
+- **Nunca** uses `try/catch` aquí: `GlobalExceptionHandler` gestiona todas las excepciones y devuelve `ErrorResponse`.
+- Para respuestas `Optional`: `.map(ResponseEntity::ok).orElse(ResponseEntity.noContent().build())`.
+- Modelo: `WorkoutSessionController`.
 
-### 5.1 Authorization (who may call it)
+### 5.1 Autorización (quién puede llamarlo)
 
-Decide for **each** endpoint which of these it is:
+Decide para **cada** endpoint en cuál de estos casos está:
 
-| Case | What to do | Example |
+| Caso | Qué hacer | Ejemplo |
 |---|---|---|
-| Public (no token) | Add the path to `PUBLIC_PATHS` in `SecurityConfig` | `/auth/**` |
-| Any authenticated user, own data | Nothing in the controller; filter by owner **in the query** via `CurrentUser.idUser()` (404 for others' data) | Programs, sessions |
-| Requires a role | `@PreAuthorize("hasRole('ADMIN')")` on the controller method + `@ApiResponse(responseCode = "403", ...)` | Catalog writes (`ExerciseTemplateController`) |
+| Público (sin token) | Añade la ruta a `PUBLIC_PATHS` en `SecurityConfig` | `/auth/**` |
+| Cualquier usuario autenticado, datos propios | Nada en el controller; filtra por dueño **en la consulta** con `CurrentUser.idUser()` (404 para datos ajenos) | Programas, sesiones |
+| Requiere un rol | `@PreAuthorize("hasRole('ADMIN')")` en el método del controller + `@ApiResponse(responseCode = "403", ...)` | Escritura del catálogo (`ExerciseTemplateController`) |
 
-- Role rules go **on the endpoint method** with `@PreAuthorize` (enabled by `@EnableMethodSecurity`), **never** as `requestMatchers(...).hasRole(...)` in `SecurityConfig`: the rule must sit next to the code it protects. `SecurityConfig` only decides public vs authenticated.
-- Write the expression literally (`"hasRole('ADMIN')"`), no constants — the point is reading what the endpoint requires at a glance.
-- Don't handle the 403 yourself: `GlobalExceptionHandler.handleAccessDenied` turns the `AccessDeniedException` into a 403 `ErrorResponse`.
-- If a resource mixes rules (e.g. GET for everyone, POST/PUT/DELETE for ADMIN), annotate only the restricted methods.
-- Background and why: `docs/spring-security.md § 11`.
+- Las reglas de rol van **en el método del endpoint** con `@PreAuthorize` (activado por `@EnableMethodSecurity`), **nunca** como `requestMatchers(...).hasRole(...)` en `SecurityConfig`: la regla debe estar junto al código que protege. `SecurityConfig` solo decide público vs autenticado.
+- Escribe la expresión literal (`"hasRole('ADMIN')"`), sin constantes: la idea es leer de un vistazo qué exige el endpoint.
+- No gestiones tú el 403: `GlobalExceptionHandler.handleAccessDenied` convierte la `AccessDeniedException` en un 403 con `ErrorResponse`.
+- Si un recurso mezcla reglas (ej. GET para todos, POST/PUT/DELETE para ADMIN), anota solo los métodos restringidos.
+- Contexto y porqué: `docs/spring-security.md § 11`.
 
-## 6. Exception handling
+## 6. Manejo de excepciones
 
-Exceptions flow upward and are caught centrally:
+Las excepciones suben y se capturan de forma centralizada:
 
-| Exception                  | HTTP | When to throw                              |
-|----------------------------|------|--------------------------------------------|
-| `EntityNotFoundException`  | 404  | Lookup by id returns nothing               |
-| `BusinessValidationException` | 422 | Request is self-contradictory              |
-| `ConflictException`        | 409  | Conflicts with existing state in the DB    |
-| `AccessDeniedException`    | 403  | Never thrown by hand — `@PreAuthorize` throws it (see 5.1) |
+| Excepción                  | HTTP | Cuándo lanzarla                                |
+|----------------------------|------|------------------------------------------------|
+| `EntityNotFoundException`  | 404  | La búsqueda por id no devuelve nada (o es de otro usuario) |
+| `BusinessValidationException` | 422 | El request se contradice a sí mismo           |
+| `ConflictException`        | 409  | Choca con el estado existente en la BD         |
+| `AccessDeniedException`    | 403  | Nunca a mano: la lanza `@PreAuthorize` (ver 5.1) |
 
-The `GlobalExceptionHandler` maps each to `ErrorResponse`. **Never** add a new `try/catch` in a controller or service to handle these.
+`GlobalExceptionHandler` convierte cada una en `ErrorResponse`. **Nunca** añadas un `try/catch` nuevo en un controller o servicio para gestionarlas.
 
-## 7. Flyway migration (`db/migration/`)
+## 7. Migración Flyway (`db/migration/`)
 
-- Required if the new endpoint touches a new table, adds a column, or modifies constraints.
-- File name: `V<next_number>__brief_description.sql`. Check existing scripts to pick the right number.
-- `ddl-auto=validate` means **the app won't start** if the entity and the schema diverge — always add the migration when you change an entity.
-- Never modify an already-applied migration script. Create a new one that corrects the previous.
+- Obligatoria si el endpoint nuevo usa una tabla nueva, añade una columna o modifica restricciones.
+- Nombre del fichero: `V<siguiente_número>__descripcion_breve.sql`. Mira los scripts existentes para elegir el número.
+- `ddl-auto=validate` significa que **la app no arranca** si la entidad y el esquema no coinciden: añade siempre la migración cuando cambies una entidad.
+- Nunca modifiques un script ya aplicado. Crea uno nuevo que corrija el anterior.
 
 ## 8. Tests (`test/…/service/impl/`)
 
-- Use `@ExtendWith(MockitoExtension.class)` — no Spring context, no DB needed.
-- Mock all dependencies with `@Mock`; inject them with `@InjectMocks`.
-- Test naming: `should_doX_when_Y()`.
-- Cover at minimum: **happy path** + **each exception path** (404, 409/422 as applicable).
-- Verify that methods that must NOT be called (e.g. `repository.save`) are never invoked on failure paths with `verify(mock, never()).method(any())`.
-- Build entities via their `@Builder` — `@Builder.Default` initializes collection fields; direct constructors leave them null and cause NPEs.
-- Note: `@WebMvcTest` controller tests do not exist yet in the project. Skip for now or add the first one as a model for future work.
-- **Endpoints with `@PreAuthorize`** also need an integration test (`@SpringBootTest` + MockMvc + Testcontainers, under `test/…/security/`): without the role → 403 with `ErrorResponse`, with the role → 2xx. Use `jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))` / `"ROLE_ADMIN"` — plain `jwt()` only carries `SCOPE_read`. This test is what catches a forgotten `@EnableMethodSecurity` or a missing 403 handler (both fail silently). Model: `CatalogAuthorizationIntegrationTest`.
-- **Owner-scoped endpoints**: add the "user B can't see user A's data → 404" case to `OwnershipIntegrationTest`.
+- Usa `@ExtendWith(MockitoExtension.class)`: sin contexto de Spring ni BD.
+- Mockea todas las dependencias con `@Mock` (incluido `CurrentUser`) e inyéctalas con `@InjectMocks`.
+- Nombre de los tests: `should_doX_when_Y()`.
+- Cubre como mínimo: **happy path** + **cada camino de excepción** (404, 409/422 según aplique).
+- Verifica que los métodos que NO deben llamarse (ej. `repository.save`) nunca se invocan en los caminos de fallo con `verify(mock, never()).method(any())`.
+- Construye las entidades con su `@Builder`: `@Builder.Default` inicializa las colecciones; los constructores directos las dejan a null y provocan NPEs.
+- Nota: todavía no hay tests de controller con `@WebMvcTest` en el proyecto. Sáltalos por ahora o añade el primero como modelo.
+- **Endpoints con `@PreAuthorize`** también necesitan un test de integración (`@SpringBootTest` + MockMvc + Testcontainers, en `test/…/security/`): sin el rol → 403 con `ErrorResponse`, con el rol → 2xx. Usa `jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))` / `"ROLE_ADMIN"`: un `jwt()` a secas solo lleva `SCOPE_read`. Este test es el que detecta un `@EnableMethodSecurity` olvidado o un handler de 403 que falta (los dos fallan sin avisar). Modelo: `CatalogAuthorizationIntegrationTest`.
+- **Endpoints con dueño**: añade el caso "el usuario B no ve los datos del usuario A → 404" a `OwnershipIntegrationTest`.
 
-## 9. Code comments (in Spanish)
+## 9. Comentarios en el código (en español)
 
-- Explain the **why**, not the what. Good targets: `@Transactional` usages, `ignore` mappings in MapStruct, cascade decisions, `Optional` patterns, `@Builder.Default` on collections.
-- One short line or a brief Javadoc block is enough. No multi-paragraph comments.
-- Long explanations (flows, diagrams, how the framework works) go to `docs/`; the comment links to the section (e.g. `docs/jwt.md § 6`).
+- Explica el **porqué**, no el qué. Buenos candidatos: usos de `@Transactional`, `ignore` en MapStruct, decisiones de cascade, patrones con `Optional`, `@Builder.Default` en colecciones.
+- Basta con una línea corta o un Javadoc breve. Nada de comentarios de varios párrafos.
+- Las explicaciones largas (flujos, diagramas, cómo funciona el framework) van a `docs/`; el comentario enlaza a la sección (ej. `docs/jwt.md § 6`).
 
 ## 10. Postman (colección **Gym Tracker**)
 
-Every new or modified endpoint must be reflected in the Postman collection, so it can be tried by hand.
+Todo endpoint nuevo o modificado tiene que estar en la colección de Postman, para poder probarlo a mano.
 
-- **Where:** workspace *My Workspace* (`9cbe50a0-5bf2-4e9e-8f7e-0ea4cb7d5404`) → collection **Gym Tracker** (`30795432-b045e3b1-1303-4443-89bb-fb883075ac1e`). Look it up with `getCollections` if the ids ever change.
-- **Folder:** one folder per controller, named like its `@Tag` (`Auth`, `Programs`, `Routines`, `Exercise Templates`, `Workout Sessions`). Get the folder id with `getCollection` and create the request inside it with `createCollectionRequest` (`folder` param).
-- **New folder (new controller):** there is no "create folder" tool; it requires `putCollection` with the **whole** collection. Fetch it first with `model=full` and resend **every existing item with its `id`** — items sent without `id` are deleted and recreated. Verify afterwards with `getCollection`.
-- **Request format** (same as the existing ones):
-  - Name in English, imperative: `Create Program`, `Find Routine by ID`…
-  - URL with the variable: `{{baseUrl}}/api/workout-service/<resource>` (never `localhost` hardcoded).
-  - `Content-Type: application/json` header and a realistic example body (raw JSON) for POST/PUT, valid against the request record's Bean Validation.
-  - Description with the relevant status codes (same ones as the `@ApiResponse` annotations).
-- **Auth:** the collection sends `Authorization: Bearer {{accessToken}}` (filled by `Auth → Login`). Protected endpoints inherit it — don't set auth on them. Public endpoints (in `PUBLIC_PATHS`) use `auth: noauth`. For role-restricted endpoints, say in the description which role is required (e.g. "Requires ADMIN — 403 otherwise").
-- **Never** put real credentials or tokens in the collection: `{{accessToken}}` stays empty in the stored collection.
+- **Dónde:** workspace *My Workspace* (`9cbe50a0-5bf2-4e9e-8f7e-0ea4cb7d5404`) → colección **Gym Tracker** (`30795432-b045e3b1-1303-4443-89bb-fb883075ac1e`). Búscala con `getCollections` si los ids cambian.
+- **Carpeta:** una carpeta por controller, con el mismo nombre que su `@Tag` (`Auth`, `Programs`, `Routines`, `Exercise Templates`, `Workout Sessions`). Saca el id de la carpeta con `getCollection` y crea la petición dentro con `createCollectionRequest` (parámetro `folder`).
+- **Carpeta nueva (controller nuevo):** no hay herramienta para "crear carpeta"; hace falta `putCollection` con la colección **entera**. Descárgala antes con `model=full` y reenvía **cada elemento existente con su `id`**: los elementos enviados sin `id` se borran y se vuelven a crear. Compruébalo después con `getCollection`.
+- **Formato de la petición** (igual que las existentes):
+  - Nombre en inglés, en imperativo: `Create Program`, `Find Routine by ID`…
+  - URL con la variable: `{{baseUrl}}/api/workout-service/<recurso>` (nunca `localhost` hardcodeado).
+  - Cabecera `Content-Type: application/json` y un body de ejemplo realista (JSON raw) para POST/PUT, válido según la Bean Validation del record de request.
+  - Descripción con los códigos de estado relevantes (los mismos que las anotaciones `@ApiResponse`).
+- **Auth:** la colección envía `Authorization: Bearer {{accessToken}}` (lo rellena `Auth → Login`). Los endpoints protegidos lo heredan: no les pongas auth. Los endpoints públicos (en `PUBLIC_PATHS`) usan `auth: noauth`. En los endpoints con rol, indica en la descripción qué rol exigen (ej. "Requires ADMIN — 403 otherwise").
+- **Nunca** pongas credenciales ni tokens reales en la colección: `{{accessToken}}` se queda vacío en la colección guardada.

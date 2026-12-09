@@ -1,12 +1,12 @@
-# Reference: WorkoutSession — full end-to-end walkthrough
+# Referencia: WorkoutSession — recorrido completo de punta a punta
 
-This document traces one complete feature — recording a training session — through every layer of the project. Use it as the concrete template when the `SKILL.md` checklist needs detail.
+Este documento sigue una funcionalidad completa, registrar una sesión de entrenamiento, a través de todas las capas del proyecto. Úsalo como plantilla concreta cuando el checklist de `SKILL.md` necesite más detalle.
 
 ---
 
-## 1. Request DTO
+## 1. DTO de request
 
-**File:** `dto/WorkoutSessionRequest.java`
+**Fichero:** `dto/WorkoutSessionRequest.java`
 
 ```java
 public record WorkoutSessionRequest(
@@ -29,15 +29,16 @@ public record WorkoutSessionRequest(
 ) {}
 ```
 
-Key points:
-- Record Java plano — sin Lombok, sin referencias JPA.
-- `@Valid` en la lista anidada es obligatorio: sin él, las anotaciones dentro de `LoggedExerciseRequest` se ignoran silenciosamente.
+Puntos clave:
+- Record Java plano: sin Lombok, sin referencias JPA.
+- `@Valid` en la lista anidada es obligatorio: sin él, las anotaciones dentro de `LoggedExerciseRequest` se ignoran sin avisar.
+- No hay `userId`: el dueño sale del JWT, nunca del request.
 
 ---
 
-## 2. Response DTO
+## 2. DTO de response
 
-**File:** `dto/WorkoutSessionResponse.java`
+**Fichero:** `dto/WorkoutSessionResponse.java`
 
 ```java
 public record WorkoutSessionResponse(
@@ -57,7 +58,7 @@ public record WorkoutSessionResponse(
 
 ## 3. Mapper
 
-**File:** `mapper/WorkoutSessionMapper.java`
+**Fichero:** `mapper/WorkoutSessionMapper.java`
 
 ```java
 // uses = {LoggedExerciseMapper.class} encadena mappers:
@@ -77,13 +78,15 @@ public interface WorkoutSessionMapper {
     @Mapping(target = "createdAt", ignore = true)
     // routine se busca en el servicio a partir de request.routineId()
     @Mapping(target = "routine", ignore = true)
-    // routineName es la "foto" copiada de routine.getName() en el servicio —
+    // routineName es la "foto" copiada de routine.getName() en el servicio:
     // no se confía en que el cliente lo envíe correctamente
     @Mapping(target = "routineName", ignore = true)
     // exercises se construyen en el servicio: cada uno necesita su ExerciseTemplateEntity
     // de la BD y debe enlazarse con la sesión. @Builder.Default deja la lista
     // inicializada (vacía) en vez de null.
     @Mapping(target = "exercises", ignore = true)
+    // user: el dueño lo pone el servicio a partir del JWT, nunca viene del request
+    @Mapping(target = "user", ignore = true)
     WorkoutSessionEntity toEntity(WorkoutSessionRequest request);
 
     // MapStruct reutiliza toResponse() internamente para mapear cada elemento de la lista.
@@ -93,9 +96,9 @@ public interface WorkoutSessionMapper {
 
 ---
 
-## 4. Validator
+## 4. Validador
 
-**File:** `validation/WorkoutSessionValidator.java`
+**Fichero:** `validation/WorkoutSessionValidator.java`
 
 ```java
 // Responsabilidad única: el servicio orquesta el flujo;
@@ -125,9 +128,9 @@ public class WorkoutSessionValidator {
 
 ---
 
-## 5. Service interface
+## 5. Interfaz del servicio
 
-**File:** `service/WorkoutSessionService.java`
+**Fichero:** `service/WorkoutSessionService.java`
 
 ```java
 public interface WorkoutSessionService {
@@ -148,9 +151,9 @@ public interface WorkoutSessionService {
 
 ---
 
-## 6. Service implementation
+## 6. Implementación del servicio
 
-**File:** `service/impl/WorkoutSessionServiceImpl.java`
+**Fichero:** `service/impl/WorkoutSessionServiceImpl.java`
 
 ```java
 @Service
@@ -158,24 +161,30 @@ public interface WorkoutSessionService {
 @Transactional          // a nivel de clase: cubre todos los métodos de escritura por defecto
 public class WorkoutSessionServiceImpl implements WorkoutSessionService {
 
-    // ... dependencias inyectadas por constructor (Lombok @AllArgsConstructor) ...
+    // ... dependencias inyectadas por constructor (Lombok @AllArgsConstructor),
+    //     entre ellas UserRepository y CurrentUser ...
 
     @Override
     public WorkoutSessionResponse createWorkoutSession(WorkoutSessionRequest request) {
-        // 1. Validar reglas de negocio primero (lanza 409 / 422 si se violan)
-        workoutSessionValidator.validateForCreate(request);
+        Long userId = currentUser.idUser();
 
-        // 2. Cargar entidades relacionadas; lanza 404 si no existen
-        RoutineEntity routine = routineRepository.findById(request.routineId())
+        // 1. Primero el dueño (404) y luego la regla de negocio (409): al revés, un 409 sobre la
+        //    rutina de otro usuario le confirmaría que existe y que entrenó ese día.
+        RoutineEntity routine = routineRepository.findByIdAndProgramUserId(request.routineId(), userId)
                 .orElseThrow(() -> new EntityNotFoundException(
                         "No se encontró la rutina con id: " + request.routineId()));
 
-        // 3. Mapear + asignar los campos que el mapper ignoró intencionadamente
+        // 2. Reglas de negocio (lanza 409 / 422 si se violan)
+        workoutSessionValidator.validateForCreate(request);
+
+        // 3. Mapear + asignar los campos que el mapper ignoró a propósito
         WorkoutSessionEntity entity = workoutSessionMapper.toEntity(request);
+        // El dueño sale del JWT. getReferenceById: proxy sin SELECT, para la FK basta el id.
+        entity.setUser(userRepository.getReferenceById(userId));
         entity.setRoutine(routine);
         entity.setRoutineName(routine.getName()); // foto del nombre — no confiar en el cliente
 
-        // 4. Construir entidades hijas y enlazar relaciones bidireccionales
+        // 4. Construir las entidades hijas y enlazar las relaciones bidireccionales
         addExercisesToWorkoutSession(entity, request.exercises());
 
         // 5. Persistir; cascade ALL propaga la operación a los hijos automáticamente
@@ -184,10 +193,10 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     }
 
     @Override
-    @Transactional(readOnly = true)   // desactiva dirty-checking; habilita réplicas de lectura
+    @Transactional(readOnly = true)   // desactiva el dirty checking; habilita réplicas de lectura
     public List<WorkoutSessionResponse> getBySessionDate(LocalDate from, LocalDate to) {
-        List<WorkoutSessionEntity> sessions =
-                workoutSessionRepository.findBySessionDateBetweenOrderBySessionDateDesc(from, to);
+        List<WorkoutSessionEntity> sessions = workoutSessionRepository
+                .findByUserIdAndSessionDateBetweenOrderBySessionDateDesc(currentUser.idUser(), from, to);
         if (ListUtils.isNullOrEmpty(sessions)) {
             return List.of();
         }
@@ -197,7 +206,8 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     @Override
     @Transactional(readOnly = true)
     public WorkoutSessionResponse getById(Long id) {
-        return workoutSessionRepository.findById(id)
+        // Vacío tanto si no existe como si es de otro usuario → mismo 404, no revela nada.
+        return workoutSessionRepository.findByIdAndUserId(id, currentUser.idUser())
                 .map(workoutSessionMapper::toResponse)
                 .orElseThrow(() -> new EntityNotFoundException(
                         "No se encontró la sesión de entrenamiento con id: " + id));
@@ -208,13 +218,15 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     public Optional<WorkoutSessionResponse> getLatestWorkoutSessionByRoutineId(Long routineId) {
         // Optional.map transforma la entidad en response si existe, o propaga el vacío.
         // El controller mapea vacío → 204, presente → 200.
-        return workoutSessionRepository.findFirstByRoutineIdOrderBySessionDateDesc(routineId)
+        // Con la rutina de otro usuario también sale vacío (204), igual que con una sin sesiones.
+        return workoutSessionRepository
+                .findFirstByUserIdAndRoutineIdOrderBySessionDateDesc(currentUser.idUser(), routineId)
                 .map(workoutSessionMapper::toResponse);
     }
 
     @Override
     public void delete(Long id) {
-        if (!workoutSessionRepository.existsById(id)) {
+        if (!workoutSessionRepository.existsByIdAndUserId(id, currentUser.idUser())) {
             throw new EntityNotFoundException(
                     "No se encontró la sesión de entrenamiento con id: " + id);
         }
@@ -223,11 +235,16 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
 }
 ```
 
+Puntos clave:
+- **Nunca** `findById` / `existsById` sobre datos con dueño: la consulta filtra por usuario (`findByIdAndUserId`, `findByIdAndProgramUserId`).
+- El `routineId` del request también se carga con filtro de dueño, y **antes** del validador.
+- El `deleteById` final es seguro porque `existsByIdAndUserId` ya ha comprobado el dueño en la línea anterior.
+
 ---
 
 ## 7. Controller
 
-**File:** `controller/WorkoutSessionController.java`
+**Fichero:** `controller/WorkoutSessionController.java`
 
 ```java
 @Tag(name = "Workout Sessions", description = "Registro de sesiones de entrenamiento completadas")
@@ -241,6 +258,8 @@ public class WorkoutSessionController {
     @Operation(summary = "Registrar una nueva sesión de entrenamiento")
     @ApiResponse(responseCode = "201", description = "Sesión registrada correctamente")
     @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos")
+    @ApiResponse(responseCode = "404", description = "Rutina o ejercicio del catálogo no encontrados (o rutina de otro usuario)")
+    @ApiResponse(responseCode = "409", description = "Ya existe una sesión para esa rutina en esa fecha")
     @PostMapping
     public ResponseEntity<WorkoutSessionResponse> create(
             @Valid @RequestBody WorkoutSessionRequest request) {
@@ -249,7 +268,7 @@ public class WorkoutSessionController {
     }
 
     @Operation(summary = "Listar sesiones entre dos fechas")
-    @ApiResponse(responseCode = "200", description = "Lista de sesiones en el rango indicado")
+    @ApiResponse(responseCode = "200", description = "Sesiones del usuario en el rango de fechas indicado")
     @GetMapping("/between-dates")
     public ResponseEntity<List<WorkoutSessionResponse>> findBetweenDates(
             // @DateTimeFormat garantiza que Spring parsee fechas ISO-8601 (yyyy-MM-dd).
@@ -261,7 +280,7 @@ public class WorkoutSessionController {
 
     @Operation(summary = "Obtener sesión por ID")
     @ApiResponse(responseCode = "200", description = "Sesión encontrada")
-    @ApiResponse(responseCode = "404", description = "Sesión no encontrada")
+    @ApiResponse(responseCode = "404", description = "Sesión no encontrada o de otro usuario")
     @GetMapping("/{id}")
     public ResponseEntity<WorkoutSessionResponse> findById(@PathVariable Long id) {
         return ResponseEntity.ok(workoutSessionService.getById(id));
@@ -270,7 +289,7 @@ public class WorkoutSessionController {
     @Operation(summary = "Obtener la última sesión de una rutina",
                description = "Devuelve 204 si la rutina aún no tiene sesiones registradas")
     @ApiResponse(responseCode = "200", description = "Última sesión encontrada")
-    @ApiResponse(responseCode = "204", description = "Sin historial para esta rutina")
+    @ApiResponse(responseCode = "204", description = "Sin historial para esta rutina (o rutina de otro usuario)")
     @GetMapping("/routines/{routineId}/latest")
     public ResponseEntity<WorkoutSessionResponse> findLatest(@PathVariable Long routineId) {
         // Optional vacío → 204 para que el frontend sepa que aún no hay historial
@@ -281,7 +300,7 @@ public class WorkoutSessionController {
 
     @Operation(summary = "Eliminar una sesión de entrenamiento")
     @ApiResponse(responseCode = "204", description = "Sesión eliminada")
-    @ApiResponse(responseCode = "404", description = "Sesión no encontrada")
+    @ApiResponse(responseCode = "404", description = "Sesión no encontrada o de otro usuario")
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteById(@PathVariable Long id) {
         workoutSessionService.delete(id);
@@ -290,13 +309,14 @@ public class WorkoutSessionController {
 }
 ```
 
-**Sin try/catch en ningún método** — `GlobalExceptionHandler` captura todas las excepciones custom y devuelve `ErrorResponse`.
+**Sin try/catch en ningún método**: `GlobalExceptionHandler` captura todas las excepciones custom y devuelve `ErrorResponse`.
+**Sin `@PreAuthorize`**: son datos con dueño, el control es el filtro de la consulta (ver `SKILL.md § 5.1`).
 
 ---
 
 ## 8. Tests
 
-**File:** `test/.../service/impl/WorkoutSessionServiceImplTest.java`
+**Fichero:** `test/.../service/impl/WorkoutSessionServiceImplTest.java`
 
 ```java
 // @ExtendWith(MockitoExtension.class): integra Mockito con JUnit 5 sin levantar
@@ -311,9 +331,20 @@ class WorkoutSessionServiceImplTest {
     @Mock ExerciseTemplateRepository exerciseTemplateRepository;
     @Mock LoggedSetMapper loggedSetMapper;
     @Mock WorkoutSessionValidator workoutSessionValidator;
+    @Mock UserRepository userRepository;
+    // Se mockea: el test no necesita un SecurityContext real, solo "quién soy".
+    @Mock CurrentUser currentUser;
 
     @InjectMocks
     WorkoutSessionServiceImpl service;
+
+    private static final Long USER_ID = 1L;
+
+    // lenient: Mockito estricto fallaría por "stubbing innecesario" en tests que no lo usan.
+    @BeforeEach
+    void setUp() {
+        lenient().when(currentUser.idUser()).thenReturn(USER_ID);
+    }
 
     @Test
     void should_createWorkoutSession_when_validRequest() {
@@ -322,8 +353,10 @@ class WorkoutSessionServiceImplTest {
         RoutineEntity routine = buildRoutine(1L, "Push Day");
         WorkoutSessionEntity entity = buildSessionEntity(null);
         WorkoutSessionResponse expectedResponse = buildResponse(1L, "Push Day");
+        UserEntity owner = UserEntity.builder().id(USER_ID).build();
 
-        when(routineRepository.findById(1L)).thenReturn(Optional.of(routine));
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID)).thenReturn(Optional.of(routine));
+        when(userRepository.getReferenceById(USER_ID)).thenReturn(owner);
         when(workoutSessionMapper.toEntity(request)).thenReturn(entity);
         when(exerciseTemplateRepository.findAllById(List.of(1L)))
                 .thenReturn(List.of(buildTemplate(1L, "Press Banca")));
@@ -337,7 +370,8 @@ class WorkoutSessionServiceImplTest {
 
         // assert
         assertThat(result).isEqualTo(expectedResponse);
-        // Verificamos que el validador se invocó antes de persistir
+        // El dueño de la sesión es el usuario del token
+        assertThat(entity.getUser()).isSameAs(owner);
         verify(workoutSessionValidator).validateForCreate(request);
         verify(workoutSessionRepository).save(entity);
     }
@@ -345,26 +379,31 @@ class WorkoutSessionServiceImplTest {
     @Test
     void should_throwConflictException_when_sessionAlreadyExistsForRoutineAndDate() {
         WorkoutSessionRequest request = buildRequest(1L, LocalDate.now());
+        // La rutina es del usuario (si no, saldría 404 antes de llegar al validador)
+        when(routineRepository.findByIdAndProgramUserId(1L, USER_ID))
+                .thenReturn(Optional.of(buildRoutine(1L, "Push Day")));
         doThrow(new ConflictException("Ya existe una sesión para esa rutina en esa fecha"))
                 .when(workoutSessionValidator).validateForCreate(request);
 
         assertThatThrownBy(() -> service.createWorkoutSession(request))
                 .isInstanceOf(ConflictException.class);
 
-        // Si el validador lanza, no debe llegar a consultar la BD ni a guardar nada
-        verify(routineRepository, never()).findById(any());
+        // Si el validador lanza, no se guarda nada
         verify(workoutSessionRepository, never()).save(any());
     }
 
     @Test
-    void should_throwEntityNotFoundException_when_routineNotFound() {
+    void should_throwEntityNotFoundException_when_routineNotFoundOnCreate() {
         WorkoutSessionRequest request = buildRequest(99L, LocalDate.now());
-        when(routineRepository.findById(99L)).thenReturn(Optional.empty());
+        // Vacío = no existe o es de otro usuario: en ambos casos 404
+        when(routineRepository.findByIdAndProgramUserId(99L, USER_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.createWorkoutSession(request))
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("99");
 
+        // El 404 va antes que la regla de negocio: no se llega a validar ni a guardar
+        verify(workoutSessionValidator, never()).validateForCreate(any());
         verify(workoutSessionRepository, never()).save(any());
     }
 
@@ -377,7 +416,7 @@ class WorkoutSessionServiceImplTest {
     }
 
     // Construir la entidad con @Builder para que @Builder.Default inicialice la lista exercises.
-    // Los constructores directos dejan las colecciones a null — el servicio llama a
+    // Los constructores directos dejan las colecciones a null: el servicio llama a
     // getExercises().add(...) y fallaría con NPE.
     private WorkoutSessionEntity buildSessionEntity(Long id) {
         return WorkoutSessionEntity.builder().id(id).sessionDate(LocalDate.now())
@@ -399,23 +438,29 @@ class WorkoutSessionServiceImplTest {
 }
 ```
 
+Los tests unitarios no detectan una consulta equivocada (el repositorio está mockeado). La propiedad de los datos se prueba además en `security/OwnershipIntegrationTest` (usuarios A y B, Testcontainers), ej. `should_return404_when_userBCreatesSessionWithRoutineOfUserA`.
+
 ---
 
-## Summary: data flow
+## Resumen: flujo de datos
 
 ```
-POST /api/workout-service/workout-sessions
+POST /api/workout-service/workout-sessions   (Authorization: Bearer <jwt>)
         │
         ▼
-WorkoutSessionController.create(@Valid @RequestBody)
+SecurityFilterChain: valida el JWT → 401 si falta o es inválido
+        │
+        ▼
+WorkoutSessionController.create(@Valid @RequestBody)   → 400 si falla Bean Validation
         │  GlobalExceptionHandler captura cualquier excepción → ErrorResponse
         ▼
 WorkoutSessionServiceImpl.createWorkoutSession()
-        ├─ WorkoutSessionValidator.validateForCreate()   → ConflictException (409)
-        ├─ routineRepository.findById()                  → EntityNotFoundException (404)
-        ├─ workoutSessionMapper.toEntity()
-        ├─ addExercisesToWorkoutSession()                → EntityNotFoundException (404)
-        ├─ workoutSessionRepository.save()               [cascade ALL → hijos]
+        ├─ currentUser.idUser()                               (sub del JWT)
+        ├─ routineRepository.findByIdAndProgramUserId()       → EntityNotFoundException (404)
+        ├─ WorkoutSessionValidator.validateForCreate()        → ConflictException (409)
+        ├─ workoutSessionMapper.toEntity() + setUser(dueño del JWT)
+        ├─ addExercisesToWorkoutSession()                     → EntityNotFoundException (404)
+        ├─ workoutSessionRepository.save()                    [cascade ALL → hijos]
         └─ workoutSessionMapper.toResponse()
                 │
                 ▼
