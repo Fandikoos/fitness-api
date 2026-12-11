@@ -696,6 +696,9 @@ SITE_ADDRESS=localhost docker compose -f compose.prod.yaml up -d caddy
 # → https://localhost   (para volver a HTTP: repetir sin SITE_ADDRESS)
 ```
 
+> Chuleta con todos los comandos habituales (desarrollo, stack de producción, limpieza):
+> `fitness-web/notes/docker-produccion.md` § 11.
+
 ### Lista de comprobación (resultado real)
 
 | Comprobación | Cómo | Resultado |
