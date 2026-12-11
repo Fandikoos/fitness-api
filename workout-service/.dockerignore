@@ -1,0 +1,28 @@
+# Ficheros que Docker NO envía al daemon al hacer `docker build` (el "contexto de build").
+# Por qué: build más rápido y ningún secreto (.env) puede acabar en una imagen,
+# aunque algún día alguien cambie el Dockerfile a `COPY . .`. Ver docs/setup-prod.md § 1.
+
+# Secretos: nunca dentro de una imagen (cualquiera que la descargue podría leerlos)
+.env
+*.env
+
+# Resultado de compilar en local: la imagen compila su propio JAR en la etapa "build"
+target/
+
+# Metadatos de git, IDE y Claude: no pintan nada en producción
+.git
+.gitignore
+.gitattributes
+.idea
+*.iml
+.vscode
+.claude
+
+# Docker no necesita copiarse a sí mismo
+Dockerfile
+.dockerignore
+compose.yaml
+
+# Documentación suelta
+HELP.md
+*.md
