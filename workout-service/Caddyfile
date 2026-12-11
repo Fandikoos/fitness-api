@@ -1,0 +1,24 @@
+# Proxy inverso del stack de producción (compose.prod.yaml). Ver docs/setup-prod.md § 8.
+#
+# Dirección del sitio desde la variable SITE_ADDRESS (la pone compose.prod.yaml):
+#   - en tu PC: ":80"                → HTTP en http://localhost
+#   - en el servidor: "tuapp.duckdns.org" → Caddy pide y renueva el certificado HTTPS solo
+{$SITE_ADDRESS} {
+	# Comprime las respuestas del API (JSON). El front ya llega comprimido desde Nginx.
+	encode zstd gzip
+
+	# Peticiones al API: "api" es el nombre del servicio en Compose (DNS interno).
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+
+	# Salud del API, para poder vigilarlo desde fuera. Solo devuelve {"status":"UP"}.
+	handle /actuator/health {
+		reverse_proxy api:8080
+	}
+
+	# Todo lo demás es el front (Nginx), que ya resuelve el fallback de SPA.
+	handle {
+		reverse_proxy web:8080
+	}
+}

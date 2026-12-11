@@ -16,6 +16,7 @@ antes de subirla.
 5. [`application-prod.properties`: solo `health` y Swagger apagado](#5-application-prodproperties-solo-health-y-swagger-apagado)
 6. [Bug de zona horaria en `sessionDate`](#6-bug-de-zona-horaria-en-sessiondate)
 7. [Probar el stack de producción en local (`compose.prod.yaml`)](#7-probar-el-stack-de-producción-en-local-composeprodyaml)
+8. [El stack completo: front + proxy (Caddy)](#8-el-stack-completo-front--proxy-caddy)
 
 ---
 
@@ -529,7 +530,8 @@ en tu PC primero permite depurar los fallos aquí, no por SSH.
 | Datos de MySQL | Se pierden con `down` | Volumen `mysql-data`: sobreviven a `down` y a actualizar imágenes |
 | Puerto de MySQL | `3307` publicado | **No publicado**: solo lo ve el API por la red interna |
 | Usuario de BD de la app | `root` | `workout`, con permisos **solo** sobre `workout_db` |
-| Puerto del API | `8080` | `127.0.0.1:8080` (solo la propia máquina) |
+| Puerto del API | `8080` | **No publicado**: solo se llega a través de Caddy (§ 8) |
+| Front y proxy | No (el front va con `ng serve`) | `web` (Nginx) y `caddy` en `80`/`443` (§ 8) |
 | Memoria | Sin límite | `mem_limit` (API 768 MB → heap ~576 MB; MySQL 1 GB) |
 | Reinicio | No | `restart: unless-stopped` |
 | Variables que faltan | Se queda vacío | `${VAR:?mensaje}` → Compose **no arranca** y dice cuál falta |
@@ -570,8 +572,8 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 
 ```bash
 # Desde workout-service/
-docker compose --profile app stop                 # para el stack de dev (mismo puerto 8080)
-docker compose -f compose.prod.yaml up -d --build # construye la imagen y arranca
+docker compose -f compose.prod.yaml up -d --build # construye las imágenes (API y front) y arranca
+                                                  # → la app en http://localhost
 docker compose -f compose.prod.yaml ps            # estado (esperar a "healthy")
 docker compose -f compose.prod.yaml logs -f api   # logs del API
 docker compose -f compose.prod.yaml down          # para y borra contenedores (los DATOS se quedan)
@@ -588,7 +590,7 @@ docker compose -f compose.prod.yaml down -v       # ⚠️ también borra el vol
 | No corre como root | `docker exec workout-prod-api-1 whoami` | `app` |
 | Flags de la JVM | `docker exec workout-prod-api-1 sh -c 'tr "\0" " " < /proc/1/cmdline'` | `java -XX:MaxRAMPercentage=75 -jar app.jar` |
 | Memoria con límite | `docker stats --no-stream` | API `344 MiB / 768 MiB`, MySQL `451 MiB / 1 GiB` |
-| Swagger apagado | `curl -i localhost:8080/v3/api-docs` | `404` |
+| Swagger apagado | `docker compose -f compose.prod.yaml exec caddy wget -S -qO /dev/null http://api:8080/v3/api-docs` (el API ya no publica el 8080) | `404` |
 | MySQL no publicado | `docker compose -f compose.prod.yaml ps` (columna PORTS) | `3306/tcp` sin `->` (solo interno) |
 | La app no usa root en la BD | `SHOW GRANTS FOR workout;` | `ALL PRIVILEGES ON workout_db.*` y nada más |
 | Recorrido completo | registro → login → programa → rutina → sesión de hoy | `201` en todo; sesión de mañana → `400` |
@@ -596,6 +598,115 @@ docker compose -f compose.prod.yaml down -v       # ⚠️ también borra el vol
 
 ### Lo que falta para el servidor (otras tarjetas)
 
-- **Proxy (Caddy)** delante del API (y del front), con HTTPS. Entonces el API dejará de publicar el 8080.
-- **Front** (`fitness-web`) con su imagen Nginx, en el mismo compose.
+- ~~**Proxy (Caddy)** delante del API y del front~~ → hecho en § 8.
+- ~~**Front** (`fitness-web`) con su imagen Nginx, en el mismo compose~~ → hecho en § 8.
 - **Backups** del volumen de MySQL (`mysqldump` periódico): un volumen no es una copia de seguridad.
+
+---
+
+## 8. El stack completo: front + proxy (Caddy)
+
+El front tiene su propia imagen (Nginx con la app Angular compilada; explicada en
+`fitness-web/notes/docker-produccion.md`). Aquí se junta todo en `compose.prod.yaml`.
+
+### Cómo queda
+
+```
+                       ┌──────────────────── red interna de Compose ────────────────────┐
+Navegador              │                                                                │
+http://localhost ──80──┼─▶ caddy ──/api/*, /actuator/health──▶ api:8080 ──▶ mysql:3306  │
+(en el servidor 443)   │          └──────── todo lo demás ───▶ web:8080 (Nginx)         │
+                       └────────────────────────────────────────────────────────────────┘
+```
+
+- **Caddy es la única puerta**: es el único servicio con `ports`. El API ya no publica el 8080 y
+  el front tampoco publica nada; Caddy les habla por la red interna con su nombre (`api`, `web`).
+  Así nadie puede saltarse el proxy.
+- **Mismo origen**: para el navegador, el front y el API vienen del mismo sitio. El front usa la
+  URL relativa `/api/workout-service/` y no hace falta CORS.
+- **`depends_on` con `service_healthy`**: Caddy arranca cuando el API y el front están `healthy`.
+
+### Los ficheros
+
+| Fichero | Qué es |
+|---|---|
+| `compose.prod.yaml` | Añade los servicios `web` (build desde `../../fitness-web`) y `caddy`. Los dos repos tienen que estar clonados uno al lado del otro. |
+| `Caddyfile` | Las reglas de reparto: `/api/*` y `/actuator/health` → `api:8080`; el resto → `web:8080`. |
+| `.env` | Nueva variable opcional `SITE_ADDRESS` (ver abajo). |
+
+### `SITE_ADDRESS`: HTTP en tu PC, HTTPS en el servidor
+
+La primera línea del `Caddyfile` es `{$SITE_ADDRESS}`, y su valor cambia el comportamiento de Caddy:
+
+| Valor | Qué hace Caddy | Dónde |
+|---|---|---|
+| Sin definir → `:80` | Sirve HTTP normal en el puerto 80 | Tu PC (por defecto) |
+| `localhost` | HTTPS con un certificado de una autoridad propia de Caddy (el navegador avisa de que no es de confianza) | Tu PC, para probar HTTPS |
+| `tuapp.duckdns.org` | Pide el certificado a Let's Encrypt, lo renueva solo y redirige HTTP → HTTPS | El servidor |
+
+Los certificados se guardan en el volumen `caddy-data`: si se perdieran, Caddy los pediría de
+nuevo, y Let's Encrypt limita cuántos da por semana.
+
+### El bug que solo aparece con HTTPS: `forward-headers-strategy`
+
+Al probar con `SITE_ADDRESS=localhost` (HTTPS), **todos los POST de la propia app daban `403`**,
+aunque front y API estaban en el mismo dominio. En HTTP funcionaba.
+
+**Por qué:** Caddy recibe la petición por HTTPS, pero se la pasa al API por **HTTP** (dentro de la
+red de Docker no hace falta cifrar). Entonces:
+
+```
+Navegador → Caddy:  POST https://localhost/api/...      Origin: https://localhost
+Caddy → API:        POST http://api:8080/api/...        Origin: https://localhost
+API (Spring):       "yo soy http://localhost, y el Origin es https://localhost
+                     → otro origen → CORS → no está en CORS_ORIGIN → 403"
+```
+
+Caddy sí avisa de cómo llegó la petición original con unas cabeceras estándar:
+`X-Forwarded-Proto: https`, `X-Forwarded-Host` y `X-Forwarded-For` (la IP real del usuario).
+Pero Spring, por defecto, **las ignora**: cualquiera podría enviarlas a mano para engañarle.
+
+**La solución**, en `application-prod.properties`:
+
+```properties
+server.forward-headers-strategy=native
+```
+
+Con `native`, Tomcat lee esas cabeceras **solo si la petición viene de una IP interna** (las de la
+red de Docker lo son). Así Spring sabe que la petición original era `https://localhost`, coincide
+con el `Origin` y deja de tratarla como de otro origen. Bonus: los logs muestran la IP real del
+usuario y no la de Caddy.
+
+> ¿Por qué no basta con poner `CORS_ORIGIN=https://tuapp.duckdns.org`? Funcionaría, pero es tapar
+> el síntoma: Spring seguiría creyendo que todo llega por HTTP (y con la IP de Caddy), y cualquier
+> cosa que construya URLs absolutas o mire el protocolo fallaría igual.
+
+**Comprobado** con `SITE_ADDRESS=localhost`: sin la propiedad, `403`; con ella, el recorrido
+funciona (`201`) y una petición con `Origin: https://evil.example` sigue dando `403`.
+
+### Cómo usarlo
+
+```bash
+# Desde workout-service/
+docker compose -f compose.prod.yaml up -d --build --wait   # --wait: espera a que todo esté healthy
+# → http://localhost
+
+# Probar HTTPS en local (el navegador avisará del certificado)
+SITE_ADDRESS=localhost docker compose -f compose.prod.yaml up -d caddy
+# → https://localhost   (para volver a HTTP: repetir sin SITE_ADDRESS)
+```
+
+### Lista de comprobación (resultado real)
+
+| Comprobación | Cómo | Resultado |
+|---|---|---|
+| Todo sano | `docker compose -f compose.prod.yaml ps` | `mysql`, `api` y `web` `healthy`; `caddy` `Up` (la imagen de Caddy no trae healthcheck) |
+| Solo Caddy publica puertos | columna PORTS | `80` y `443` en `caddy`; el resto sin `->` |
+| El API no es accesible directamente | `curl localhost:8080/actuator/health` | No conecta |
+| Front | `http://localhost/` | `200` |
+| Fallback de SPA | `http://localhost/programs` | `200 text/html` |
+| Salud del API por el proxy | `curl localhost/actuator/health` | `{"status":"UP", …}` |
+| Swagger no se ve | `http://localhost/swagger-ui.html` | Devuelve el front, no Swagger |
+| Recorrido (HTTP) | registro → login → programa → rutina → sesión de hoy | `201` en todo |
+| Recorrido (HTTPS) | igual con `SITE_ADDRESS=localhost` | `201` |
+| Otro origen | `Origin: https://evil.example` | `403` |

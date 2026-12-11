@@ -1,4 +1,4 @@
-# Stack de PRODUCCIÓN del backend: casi el mismo que se usará en el servidor.
+# Stack de PRODUCCIÓN completo (MySQL + API + front + proxy Caddy): casi el mismo que se usará en el servidor.
 # Distinto de compose.yaml (desarrollo): datos persistentes, MySQL sin publicar, usuario de BD
 # propio, límites de memoria y reinicio automático. Ver docs/setup-prod.md § 7.
 #
@@ -52,10 +52,8 @@ services:
       - 'JWT_SECRET=${JWT_SECRET:?Falta JWT_SECRET en el .env}'
       # Con el proxy (front y API en el mismo dominio) CORS no hará falta, pero la propiedad es obligatoria.
       - 'CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:4200}'
-    ports:
-      # 127.0.0.1: el API solo es accesible desde la propia máquina. Docker se salta el firewall
-      # del sistema (ufw), así que "8080:8080" lo abriría a Internet. Lo expondrá el proxy (Caddy).
-      - '127.0.0.1:8080:8080'
+    # Sin "ports": el API ya no se publica. Solo le llega lo que reenvía Caddy por la red interna
+    # (http://api:8080). Así nadie puede saltarse el proxy. Ver docs/setup-prod.md § 8.
     # Límite de memoria del contenedor: MaxRAMPercentage=75 (Dockerfile) → heap máximo de ~576 MB.
     mem_limit: 768m
     restart: unless-stopped
@@ -63,5 +61,43 @@ services:
       mysql:
         condition: service_healthy
 
+  web:
+    # Imagen del front (Nginx con la app Angular compilada), construida desde el repo fitness-web.
+    # Ruta relativa: los dos repos tienen que estar clonados uno al lado del otro
+    # (fitness-app/fitness-api y fitness-app/fitness-web), igual en tu PC que en el servidor.
+    build:
+      context: ../../fitness-web
+    image: 'fitness-web:prod'
+    # Sin "ports": como el API, solo se llega a través de Caddy (http://web:8080).
+    mem_limit: 64m
+    restart: unless-stopped
+
+  caddy:
+    # Proxy inverso: la única puerta de entrada. Reparte /api/* al API y el resto al front,
+    # así el navegador ve un único origen (sin CORS). En el servidor, además, saca el certificado HTTPS solo.
+    image: 'caddy:2-alpine'
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      # Dirección del sitio. Sin definir → ":80" (HTTP en localhost, para probar en tu PC).
+      # En el servidor: SITE_ADDRESS=tuapp.duckdns.org en el .env → Caddy activa HTTPS automáticamente.
+      - 'SITE_ADDRESS=${SITE_ADDRESS:-:80}'
+    volumes:
+      # Solo lectura (:ro): el contenedor no puede modificar su configuración.
+      - './Caddyfile:/etc/caddy/Caddyfile:ro'
+      # Certificados HTTPS: si se pierden, Caddy los vuelve a pedir y Let's Encrypt limita cuántos da.
+      - 'caddy-data:/data'
+      - 'caddy-config:/config'
+    mem_limit: 128m
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
 volumes:
   mysql-data:
+  caddy-data:
+  caddy-config:
