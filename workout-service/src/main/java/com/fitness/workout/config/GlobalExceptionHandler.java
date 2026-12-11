@@ -5,8 +5,7 @@ import com.fitness.workout.dto.ErrorResponse;
 import com.fitness.workout.exception.BusinessValidationException;
 import com.fitness.workout.exception.ConflictException;
 import com.fitness.workout.exception.EntityNotFoundException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +18,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -27,16 +27,15 @@ import java.util.stream.Collectors;
 
 // @RestControllerAdvice intercepta excepciones lanzadas en cualquier @RestController
 // de la aplicación, centralizando el manejo de errores en un único lugar.
+@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     private static final String BAD_REQUEST = "Bad Request";
     private static final String CONFLICT = "Conflict";
     private static final String UNAUTHORIZED = "Unauthorized";
     private static final String FORBIDDEN = "Forbidden";
     private static final String NOT_FOUND = "Not Found";
-    private static final String NO_CONTENT = "No Content";
     private static final String UNPROCESSABLE_ENTITY = "Unprocessable Entity";
     private static final String INTERNAL_SERVER_ERROR = "Internal Server Error";
 
@@ -127,6 +126,21 @@ public class GlobalExceptionHandler {
                 extractPath(request)
         );
         return new ResponseEntity<>(errorResponse, HttpStatus.FORBIDDEN);
+    }
+
+    // 404: Ninguna ruta coincide con la URL
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNoResourceFound(
+            NoResourceFoundException ex, WebRequest request) {
+        ErrorResponse errorResponse = new ErrorResponse(
+                HttpStatus.NOT_FOUND.value(),
+                NOT_FOUND,
+                "La ruta solicitada no existe",
+                null,
+                Instant.now(),
+                extractPath(request)
+        );
+        return new ResponseEntity<>(errorResponse, HttpStatus.NOT_FOUND);
     }
 
     // 422 Unprocessable Entity: el request está bien formado (no es un 400),

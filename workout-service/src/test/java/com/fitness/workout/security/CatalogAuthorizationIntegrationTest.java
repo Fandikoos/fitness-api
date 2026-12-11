@@ -74,6 +74,14 @@ class CatalogAuthorizationIntegrationTest {
     }
 
     @Test
+    void should_return404WithErrorResponse_when_routeDoesNotExist() throws Exception {
+        mockMvc.perform(get(ApiConfig.API_BASE_URL + "no-existe").with(jwt()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("La ruta solicitada no existe"));
+    }
+
+    @Test
     void should_return403WithErrorResponse_when_userCreatesTemplate() throws Exception {
         mockMvc.perform(post(TEMPLATES_URL).with(asUser())
                         .contentType(MediaType.APPLICATION_JSON)

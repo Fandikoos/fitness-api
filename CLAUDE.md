@@ -115,6 +115,7 @@ Este es un proyecto de aprendizaje, así que:
 - Tests: `./mvnw test`
 - Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_SECRET=$(openssl rand -base64 32) ./mvnw spring-boot:run`
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
+- Stack de producción en local (MySQL con volumen + API en `prod`): `docker compose -f compose.prod.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`)
 
 ## Manejo de errores
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:
@@ -140,6 +141,7 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 ## Documentación
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto
 - `docs/setup-local.md`: instrucciones de setup local
+- `docs/setup-prod.md`: imagen Docker de producción del backend (.dockerignore, usuario no root, healthcheck, memoria JVM, zona horaria) y cómo probarla en local
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades

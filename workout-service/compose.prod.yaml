@@ -1,0 +1,67 @@
+# Stack de PRODUCCIÓN del backend: casi el mismo que se usará en el servidor.
+# Distinto de compose.yaml (desarrollo): datos persistentes, MySQL sin publicar, usuario de BD
+# propio, límites de memoria y reinicio automático. Ver docs/setup-prod.md § 7.
+#
+#   docker compose -f compose.prod.yaml up -d --build
+#
+# Las variables ${...} salen del .env (no versionado) que está junto a este fichero; plantilla en .env.example.
+
+# Nombre de proyecto propio: contenedores, red y volúmenes no chocan con los del compose de desarrollo.
+name: workout-prod
+
+services:
+  mysql:
+    # Versión fijada (8.4 LTS) y no "latest": en producción la BD no puede cambiar de versión
+    # sola en un `docker pull`. Publicada para amd64 (tu PC) y arm64 (el servidor de Oracle).
+    image: 'mysql:8.4'
+    environment:
+      - 'MYSQL_DATABASE=workout_db'
+      - 'MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?Falta MYSQL_ROOT_PASSWORD en el .env}'
+      # Usuario propio para la app (mínimo privilegio, como el USER del Dockerfile): MySQL le da
+      # permisos SOLO sobre workout_db. La app nunca usa root. ":?" = si falta, Compose no arranca.
+      - 'MYSQL_USER=workout'
+      - 'MYSQL_PASSWORD=${WORKOUT_DB_PASSWORD:?Falta WORKOUT_DB_PASSWORD en el .env}'
+    # Sin "ports": MySQL solo es accesible desde la red interna de Compose (el servicio api).
+    # Nadie de fuera del servidor puede intentar conectarse a la BD.
+    volumes:
+      # Volumen con nombre: los datos sobreviven a `down`, a recrear el contenedor y a actualizar la imagen.
+      - 'mysql-data:/var/lib/mysql'
+    healthcheck:
+      # 127.0.0.1 (TCP) y no "localhost" (socket): durante la inicialización MySQL arranca un servidor
+      # temporal sin red; por socket respondería "vivo" antes de tiempo y la app fallaría al conectar.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    mem_limit: 1g
+    # Si el proceso muere o el servidor se reinicia, Docker lo vuelve a arrancar (salvo que lo pares tú).
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: 'workout-service:prod'
+    environment:
+      - 'SPRING_PROFILES_ACTIVE=prod'
+      # "mysql" es el nombre del servicio: Compose crea un DNS interno con los nombres de los servicios.
+      - 'SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/workout_db'
+      - 'SPRING_DATASOURCE_USERNAME=workout'
+      - 'SPRING_DATASOURCE_PASSWORD=${WORKOUT_DB_PASSWORD:?Falta WORKOUT_DB_PASSWORD en el .env}'
+      - 'JWT_SECRET=${JWT_SECRET:?Falta JWT_SECRET en el .env}'
+      # Con el proxy (front y API en el mismo dominio) CORS no hará falta, pero la propiedad es obligatoria.
+      - 'CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:4200}'
+    ports:
+      # 127.0.0.1: el API solo es accesible desde la propia máquina. Docker se salta el firewall
+      # del sistema (ufw), así que "8080:8080" lo abriría a Internet. Lo expondrá el proxy (Caddy).
+      - '127.0.0.1:8080:8080'
+    # Límite de memoria del contenedor: MaxRAMPercentage=75 (Dockerfile) → heap máximo de ~576 MB.
+    mem_limit: 768m
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
