@@ -142,6 +142,7 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto
 - `docs/setup-local.md`: instrucciones de setup local
 - `docs/setup-prod.md`: imagen Docker de producción del backend (.dockerignore, usuario no root, healthcheck, memoria JVM, zona horaria) y cómo probarla en local
+- `docs/runbook-servidor.md`: servidor de producción en Oracle Cloud (instancia ARM, IP reservada, SSH endurecido, firewall en dos capas, Docker, DuckDNS `forja-gym.duckdns.org`) y cómo recrearlo
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades
