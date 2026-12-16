@@ -1,10 +1,11 @@
 # Runbook del servidor de producción (Oracle Cloud)
 
 Cómo se creó y se aseguró el servidor donde corre la app, para poder **repetirlo desde cero** o
-entender por qué está configurado así. El despliegue de la app (Compose + Caddy) va aparte, en
-`setup-prod.md` § 8.
+entender por qué está configurado así, y cómo se despliega la app en él (§ 11). El porqué de las
+piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 y § 8.
 
-> Tarea de Trello: *"Crear y asegurar el servidor en Oracle Cloud"*.
+> Tareas de Trello: *"Crear y asegurar el servidor en Oracle Cloud"* y *"Desplegar a mano con
+> Docker Compose y Caddy"*.
 
 ## Índice
 
@@ -18,8 +19,9 @@ entender por qué está configurado así. El despliegue de la app (Compose + Cad
 8. [Docker](#8-docker)
 9. [Dominio con DuckDNS](#9-dominio-con-duckdns)
 10. [Comprobaciones](#10-comprobaciones)
-11. [Problemas conocidos](#11-problemas-conocidos)
-12. [Chuleta de operación](#12-chuleta-de-operación)
+11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano)
+12. [Problemas conocidos](#12-problemas-conocidos)
+13. [Chuleta de operación](#13-chuleta-de-operación)
 
 ---
 
@@ -53,7 +55,7 @@ día se gestiona la infraestructura con Terraform.
 - Al registrarse, el banco tiene que aprobar la verificación 3-D Secure de la tarjeta. Si la
   notificación no llega, es el banco el que bloquea el cargo: hay que llamarles.
 - La cuenta se pasó a **Pay As You Go** porque con la cuenta gratuita nunca había capacidad ARM
-  en Madrid (ver § 11). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
+  en Madrid (ver § 12). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
   etiqueta *Always Free-eligible*.
   - Al hacer el upgrade Oracle **retiene ~93 €** en la tarjeta como comprobación. No es un cobro
     y se libera sola en unos días.
@@ -103,7 +105,7 @@ NAT Gateway y las Security Lists. Todo gratis. La subred pública usa la
   en la misma línea).
 - Shielded instance (Secure Boot, etc.) desactivado; plugins del Cloud Agent por defecto.
 
-Como casi nunca hay capacidad, se creó con el **script de reintento** de § 11.
+Como casi nunca hay capacidad, se creó con el **script de reintento** de § 12.
 
 **IP reservada**: instancia → **Networking** → VNIC primaria → **IP administration** → ⋮ en la IP
 privada → **Edit** → *Reserved public IP* → crear `fitness-ip`. Si no deja pasar directamente de
@@ -305,7 +307,246 @@ Después se borró la prueba: `docker rm -f nginx-prueba && docker image rm ngin
 
 ---
 
-## 11. Problemas conocidos
+## 11. Despliegue de la app (a mano)
+
+La app está en `https://forja-gym.duckdns.org`. Esta sección explica **cómo se puso ahí** y
+**cómo funciona por dentro**, para poder repetirlo o arreglar algo sin tener que adivinar.
+
+Se hizo **a mano a propósito**: así se entiende cada pieza antes de automatizarla en las
+tarjetas siguientes (GHCR, CI/CD).
+
+### 11.0 Las ideas antes de los comandos
+
+**Qué hay corriendo en el servidor.** Cuatro contenedores, cada uno con una sola tarea:
+
+| Contenedor | Qué hace | ¿Se puede llegar desde Internet? |
+|---|---|---|
+| `caddy` | La puerta de entrada: recibe todas las visitas y las reparte. También se encarga del HTTPS. | **Sí**, puertos 80 y 443 |
+| `web` | Nginx con el front de Angular ya compilado (HTML, JS, CSS). | No, solo a través de Caddy |
+| `api` | El backend de Spring Boot. | No, solo a través de Caddy |
+| `mysql` | La base de datos. | No, solo la usa el `api` |
+
+**El camino de una petición.** Cuando alguien abre la app en el móvil:
+
+```
+Móvil ──HTTPS──▶ caddy ──¿la ruta empieza por /api/?──── sí ──▶ api ──▶ mysql
+                        └──────────────────────────────── no ──▶ web (devuelve el front)
+```
+
+1. El móvil pide `https://forja-gym.duckdns.org`. DuckDNS traduce el nombre a la IP del servidor.
+2. Caddy recibe la petición. Como no empieza por `/api/`, se la pasa a `web`, que devuelve la
+   app de Angular.
+3. Ya en el navegador, la app llama a `/api/workout-service/...` (por ejemplo, para hacer login).
+   Caddy ve el `/api/` y se lo pasa a `api`, que consulta `mysql` y responde.
+
+A esto se le llama **proxy inverso** (*reverse proxy*): un único punto que recibe todo y lo
+reenvía al servicio que toca. Ventajas:
+
+- **Solo hay una puerta abierta.** MySQL y el API no son accesibles desde fuera, así que nadie
+  puede atacarlos directamente.
+- **Un solo origen.** Para el navegador, el front y el API vienen del mismo dominio, así que no
+  hay problemas de CORS.
+- **HTTPS en un solo sitio.** Solo Caddy tiene que saber de certificados.
+
+**Cómo se hablan los contenedores entre sí.** Docker Compose crea una **red interna** para los
+servicios de un mismo fichero, y cada uno se puede llamar **por su nombre** como si fuera un
+dominio: Caddy habla con `api:8080`, el API con `mysql:3306`. Esa red no se ve desde fuera.
+
+**Cómo consigue Caddy el candado (HTTPS).** Let's Encrypt es una entidad que da certificados
+gratis. Antes de darte uno comprueba que el dominio es tuyo: se conecta por el puerto 80 a
+`forja-gym.duckdns.org` y Caddy le responde con una prueba. Por eso hacía falta que el dominio
+apuntara ya a la IP y que el 80 estuviera abierto. Caddy hace todo esto solo, y renueva el
+certificado antes de que caduque (duran 90 días).
+
+**Dónde se guardan los datos.** Un contenedor es desechable: si se borra, se pierde lo que haya
+dentro. Por eso los datos de MySQL van en un **volumen** (`mysql-data`), un espacio de disco que
+gestiona Docker y que sobrevive aunque se borre o se actualice el contenedor. Caddy guarda sus
+certificados en otro volumen (`caddy-data`).
+
+**Qué ficheros intervienen** (en `fitness-api/workout-service/`):
+
+| Fichero | Qué es | ¿En git? |
+|---|---|---|
+| `compose.prod.yaml` | La "receta": qué contenedores hay, cómo se configuran y cómo se conectan. | Sí |
+| `Caddyfile` | Las reglas de reparto de Caddy (qué rutas van al API y cuáles al front). | Sí |
+| `.env` | Las contraseñas y secretos. Compose los mete donde el YAML pone `${...}`. | **No, nunca** |
+
+### 11.1 Traer el código al servidor
+
+```bash
+mkdir -p ~/fitness-app && cd ~/fitness-app            # carpeta para los dos repos
+git clone https://github.com/Fandikoos/fitness-api.git
+git clone https://github.com/Fandikoos/fitness-web.git
+```
+
+Tienen que quedar **uno al lado del otro**, igual que en el PC, porque `compose.prod.yaml`
+busca el front en `../../fitness-web`. Los repos son públicos, así que no hace falta ninguna
+clave para clonarlos.
+
+### 11.2 Crear el `.env` con los secretos
+
+El `.env` guarda tres secretos que solo existen en el servidor:
+
+| Variable | Para qué sirve |
+|---|---|
+| `MYSQL_ROOT_PASSWORD` | Contraseña del administrador de MySQL. La app no la usa; existe porque MySQL la exige. |
+| `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout`, el que usa la app. Ese usuario solo tiene permisos sobre la base de datos `workout_db`. |
+| `JWT_SECRET` | La clave con la que el API firma los tokens de login. Quien la tenga podría fabricar tokens válidos, así que tiene que ser larga y aleatoria. |
+
+Se crea así:
+
+```bash
+cd ~/fitness-app/fitness-api/workout-service
+umask 077   # los ficheros que se creen a partir de ahora solo los podrá leer mi usuario
+cat > .env <<EOF
+MYSQL_ROOT_PASSWORD=$(openssl rand -base64 32)
+WORKOUT_DB_PASSWORD=$(openssl rand -base64 32)
+JWT_SECRET=$(openssl rand -base64 48)
+SITE_ADDRESS=forja-gym.duckdns.org
+CORS_ORIGIN=https://forja-gym.duckdns.org
+COMPOSE_FILE=compose.prod.yaml
+EOF
+chmod 600 .env   # por si acaso: lectura y escritura solo para mi usuario
+ls -l .env       # debe mostrar -rw-------
+```
+
+- `cat > .env <<EOF ... EOF` escribe en el fichero todo lo que hay entre las dos `EOF`.
+- `$(openssl rand -base64 32)` genera 32 bytes aleatorios en texto. Cada secreto es distinto y
+  nadie lo ha escrito a mano.
+- `SITE_ADDRESS` le dice a Caddy el dominio. Al ver un dominio real, Caddy activa HTTPS solo.
+- `COMPOSE_FILE` es una comodidad: Compose lo lee del `.env` y así basta con escribir
+  `docker compose ps` en vez de `docker compose -f compose.prod.yaml ps`.
+- `CORS_ORIGIN` no hace falta (front y API comparten dominio), pero no estorba.
+
+> 🔑 Los tres secretos están guardados también en el **gestor de contraseñas**. Si se perdiera
+> el servidor, sin ellos no se podría restaurar una copia de la base de datos.
+
+> 📍 **Todos los comandos `docker compose` se ejecutan en `~/fitness-app/fitness-api/workout-service`.**
+> Ahí están el `compose.prod.yaml` y el `.env`. Desde otra carpeta, Compose no los encuentra.
+
+### 11.3 Construir y arrancar
+
+```bash
+docker compose build   # construye las imágenes del api y del front a partir del código
+docker compose up -d   # arranca los 4 contenedores; -d = en segundo plano
+docker compose ps      # muestra en qué estado está cada uno
+```
+
+- **`build`** sigue los `Dockerfile` de cada repo: compila el backend con Maven y el front con
+  npm. La primera vez tarda varios minutos porque lo descarga todo. Como se construye en el
+  propio servidor (que es ARM), las imágenes salen directamente para ARM.
+- **`up -d`** crea la red, los volúmenes y los contenedores. Los arranca **en orden**, porque
+  cada uno espera al anterior (`depends_on` en el YAML):
+
+  ```
+  mysql (crea la BD y el usuario la 1ª vez)
+    └─▶ api (espera a que MySQL esté healthy; Spring + Flyway tardan ~1 min)
+          └─▶ caddy (espera a que api y web estén healthy)
+  web (arranca enseguida)
+  ```
+
+- **`ps`** muestra el estado de cada contenedor. Hay que repetirlo hasta ver los cuatro en `Up`,
+  y `mysql`, `api` y `web` como `(healthy)`. **Healthy** significa que Docker ha comprobado que
+  el servicio responde de verdad, no solo que el proceso está en marcha.
+
+**Cómo leer la columna `PORTS` de `docker compose ps`:**
+
+```
+caddy   0.0.0.0:443->443/tcp   ← con flecha: publicado, se llega desde fuera
+api     8080/tcp               ← sin flecha: solo se ve dentro de la red interna
+mysql   3306/tcp               ← sin flecha: ídem
+```
+
+**Revisar los logs del primer arranque.** Los logs son lo que escribe cada programa mientras
+funciona. Hay dos cosas que confirmar:
+
+```bash
+docker compose logs api | grep -iE "flyway|migrat|Started|ERROR"
+#   Esperado: "Successfully applied N migrations" y "Started WorkoutServiceApplication"
+docker compose logs caddy | grep -iE "certificate|obtain|error"
+#   Esperado: "certificate obtained successfully" para forja-gym.duckdns.org
+```
+
+- **Flyway** es la herramienta que crea las tablas a partir de los ficheros de migración del
+  backend. Con la base de datos vacía, las aplica todas.
+- **`grep -iE "a|b"`** filtra el log y muestra solo las líneas que contienen alguna de esas
+  palabras, sin distinguir mayúsculas.
+
+### 11.4 Comprobar que todo está bien (todo superado)
+
+| Qué se comprueba | Cómo | Qué debe pasar | Por qué importa |
+|---|---|---|---|
+| HTTPS | Abrir `https://forja-gym.duckdns.org` | Candado, carga el front | Caddy consiguió el certificado |
+| API vivo | Abrir `https://forja-gym.duckdns.org/actuator/health` | `{"status":"UP"}` | El API arrancó y llega a MySQL |
+| La app de verdad | Desde el móvil **con datos, no wifi**: registro → programa → rutina → sesión | Todo funciona | Prueba desde Internet, como un usuario real |
+| Recargar una página interna | Recargar en `/programs` | No da 404 | Nginx devuelve el front para cualquier ruta de Angular |
+| Puertos cerrados | En PowerShell del PC: `Test-NetConnection 143.47.44.36 -Port 3306` (y `-Port 8080`) | `TcpTestSucceeded : False` | MySQL y el API no son accesibles desde fuera |
+| Reinicio | `sudo reboot`, entrar de nuevo y `docker compose ps` | Los 4 vuelven solos y los datos siguen | `restart: unless-stopped` + el volumen |
+
+### 11.5 Actualizar la app con cambios nuevos
+
+Mientras no esté la tarjeta de GHCR, actualizar es repetir el build con el código nuevo:
+
+```bash
+cd ~/fitness-app/fitness-api && git pull    # baja los cambios del backend
+cd ~/fitness-app/fitness-web && git pull    # baja los cambios del front
+cd ~/fitness-app/fitness-api/workout-service
+docker compose build                        # reconstruye las imágenes
+docker compose up -d                        # recrea solo los contenedores que han cambiado
+docker image prune -f                       # borra las imágenes viejas que ya no se usan
+```
+
+Los datos no se pierden: viven en el volumen `mysql-data`, no dentro del contenedor. Si hay
+migraciones nuevas, Flyway aplica **solo las nuevas** al arrancar el API.
+
+### 11.6 Cualquiera puede registrarse (temporal)
+
+Hasta la tarjeta *"Proteger el login y el registro frente a abusos"* (`INVITE_CODE`), cualquier
+persona que llegue a la web puede crear una cuenta. Es una fase de pruebas y se acepta.
+
+Si hiciera falta cerrarlo antes, se puede bloquear en Caddy, sin tocar el API. Hay que añadir
+esto al `Caddyfile` del servidor, **antes** del `handle /api/*` (Caddy usa la primera regla que
+coincide):
+
+```
+	handle /api/workout-service/auth/register {
+		respond "Registro cerrado" 403
+	}
+```
+
+Y aplicarlo con `docker compose restart caddy`. El login sigue funcionando, y los intentos de
+registro reciben un 403 sin llegar al API.
+
+### 11.7 Borrar los datos y empezar de cero
+
+Para vaciar la base de datos (por ejemplo, si se llena de cuentas basura):
+
+```bash
+docker compose down                          # para y borra los contenedores (los volúmenes se quedan)
+docker volume rm workout-prod_mysql-data     # borra SOLO el volumen de la BD
+docker compose up -d                         # MySQL arranca vacío y Flyway crea las tablas otra vez
+```
+
+Existe un atajo, `docker compose down -v`, que borra **todos** los volúmenes, también
+`caddy-data` con el certificado. Caddy pediría otro sin problema, pero Let's Encrypt limita
+cuántos da por semana, así que mejor el método de arriba.
+
+> El volumen se llama `workout-prod_mysql-data` y no solo `mysql-data` porque Compose le pone
+> delante el nombre del proyecto (`name: workout-prod` en el YAML). `docker volume ls` los lista.
+
+### 11.8 Si algo falla
+
+| Síntoma | Dónde mirar |
+|---|---|
+| Un contenedor no pasa de `(health: starting)` o aparece como `Restarting` | `docker compose logs --tail 100 <servicio>`: el error suele estar al final |
+| `api` falla al arrancar | Normalmente es la conexión con MySQL o una variable que falta en el `.env`. Si falta una variable, Compose avisa con "Falta ... en el .env". |
+| La web no carga o el navegador da un error de certificado | `docker compose logs caddy`. Comprobar que el dominio apunta a la IP (`Resolve-DnsName forja-gym.duckdns.org` en el PC). |
+| La web carga pero las acciones fallan | `docker compose logs -f api` mientras se repite la acción en la web |
+| Todo parece colgado | `docker stats --no-stream`: memoria y CPU de cada contenedor |
+
+---
+
+## 12. Problemas conocidos
 
 ### "Out of capacity for shape VM.Standard.A1.Flex"
 
@@ -416,7 +657,7 @@ tiene (la de `sudo`).
 
 ---
 
-## 12. Chuleta de operación
+## 13. Chuleta de operación
 
 ```powershell
 # Entrar (PC)
@@ -432,6 +673,14 @@ free -h                                    # memoria
 sudo iptables -L INPUT -n --line-numbers   # reglas del firewall
 cat /var/run/reboot-required 2>/dev/null   # ¿hay que reiniciar por actualizaciones?
 sudo reboot
+```
+
+```bash
+# La app (en ~/fitness-app/fitness-api/workout-service)
+docker compose ps                          # estado de los 4 servicios
+docker compose logs -f --tail 100 api      # logs en directo (Ctrl+C para salir)
+docker compose restart caddy               # tras tocar el Caddyfile
+docker stats --no-stream                   # memoria y CPU por contenedor
 ```
 
 Costes: revisar de vez en cuando **Billing → Cost Analysis** en la consola (debe estar en 0 €).
