@@ -1,11 +1,14 @@
 # Runbook del servidor de producción (Oracle Cloud)
 
-Cómo se creó y se aseguró el servidor donde corre la app, para poder **repetirlo desde cero** o
-entender por qué está configurado así, y cómo se despliega la app en él (§ 11). El porqué de las
-piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 y § 8.
+Cómo se creó y se aseguró el servidor donde corre la app, cómo se despliega en él y cómo se
+mantiene. Sirve para **repetirlo desde cero** y para **entender por qué está así**: cada sección
+explica primero la idea y después los comandos, con lo que debe salir. El porqué de las piezas
+del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 y § 8.
 
-> Tareas de Trello: *"Crear y asegurar el servidor en Oracle Cloud"* y *"Desplegar a mano con
-> Docker Compose y Caddy"*.
+> Tareas de Trello: *"Crear y asegurar el servidor en Oracle Cloud"* (§ 1–10), *"Desplegar a
+> mano con Docker Compose y Caddy"* y *"Publicar las imágenes en GitHub Container Registry"*
+> (§ 11), *"Añadir backups de MySQL y monitorización básica"* (§ 12) y *"Desplegar
+> automáticamente al hacer merge en main"* (§ 13).
 
 ## Índice
 
@@ -29,12 +32,24 @@ piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 
 
 ## 1. Resumen del servidor
 
+**La idea.** Un servidor es un ordenador encendido las 24 horas en un centro de datos, con una
+IP pública para que se pueda llegar a él desde Internet. Aquí es una **máquina virtual** (un
+trozo de un servidor físico más grande) que Oracle presta gratis dentro de su plan *Always Free*.
+Tu PC solo se usa para entrar por SSH y darle órdenes: con el PC apagado, la app sigue en marcha.
+
+```
+Tu PC ──SSH (22)──────────────┐
+                              ▼
+Internet ──80/443──▶ [Security List] ──▶ [iptables] ──▶ fitness-server (Ubuntu ARM)
+                       (firewall de Oracle)  (firewall de la máquina)   └─ Docker: caddy, web, api, mysql
+```
+
 | Qué | Valor |
 |---|---|
 | Proveedor / región | Oracle Cloud, **Spain Central (Madrid)**, `eu-madrid-1`, AD-1 |
 | Instancia | `fitness-server` |
 | Forma | `VM.Standard.A1.Flex` (ARM, **2 OCPU / 12 GB**) — Always Free |
-| Sistema | Ubuntu 24.04 **aarch64** |
+| Sistema | Ubuntu 24.04 **aarch64** (ARM de 64 bits) |
 | Disco | Boot volume por defecto (~47 GB) |
 | VCN | `fitness-vcn` (`10.0.0.0/16`) |
 | Subred | `public subnet-fitness-vcn` (`10.0.0.0/24`) |
@@ -42,77 +57,113 @@ piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 
 | IP pública | `143.47.44.36` (reservada, nombre `fitness-ip`) |
 | Dominio | `forja-gym.duckdns.org` |
 | Usuario SSH | `dani` (con `sudo` y grupo `docker`) |
-| Clave SSH | `fitness_oracle` (ed25519, solo en el PC) |
+| Usuario de despliegue | `deploy`: solo puede ejecutar `ops/deploy.sh` (§ 13) |
+| Claves SSH | `fitness_oracle` (la tuya) y `fitness_deploy` (la de GitHub), ed25519, en el PC |
 | Puertos abiertos | 22 (SSH), 80 (HTTP), 443 (HTTPS) |
 
-Los nombres de red (VCN, subred, Security List, IP) son los que habría que importar si algún
-día se gestiona la infraestructura con Terraform.
+- **OCPU / ARM.** Una OCPU de Oracle equivale a un núcleo físico. ARM es otra arquitectura de
+  procesador (la de los móviles y los Mac recientes), distinta de la x86 de tu PC. Por eso las
+  imágenes Docker tienen que construirse para ARM (`linux/arm64`, § 11.3).
+- Los nombres de red (VCN, subred, Security List, IP) son los que habría que importar si algún
+  día se gestiona la infraestructura con Terraform.
 
 ---
 
 ## 2. Cuenta de Oracle Cloud
 
-- Cuenta **Individual**, región de origen **Madrid**. La región de origen **no se puede cambiar**
+**La idea.** *Always Free* son recursos gratis **para siempre** (no una prueba de 30 días), con
+límites. La cuenta se pasó a *Pay As You Go* (pago por uso) solo para tener prioridad al pedir
+máquinas ARM; lo que esté dentro de los límites sigue costando 0 €. Por eso hay una alerta de
+presupuesto: si algo empezara a costar dinero, llega un correo.
+
+- Cuenta **Individual**, región de origen **Madrid**. La región de origen **no se puede cambiar**,
   y los recursos Always Free solo se pueden crear en ella.
 - Al registrarse, el banco tiene que aprobar la verificación 3-D Secure de la tarjeta. Si la
   notificación no llega, es el banco el que bloquea el cargo: hay que llamarles.
-- La cuenta se pasó a **Pay As You Go** porque con la cuenta gratuita nunca había capacidad ARM
-  en Madrid (ver § 14). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
-  etiqueta *Always Free-eligible*.
-  - Al hacer el upgrade Oracle **retiene ~93 €** en la tarjeta como comprobación. No es un cobro
-    y se libera sola en unos días.
+- Se pasó a **Pay As You Go** porque con la cuenta gratuita nunca había capacidad ARM en Madrid
+  (ver § 14). Solo se cobra lo que **no** lleve la etiqueta *Always Free-eligible*.
+  - Al hacer el upgrade, Oracle **retiene ~93 €** en la tarjeta como comprobación. No es un
+    cobro y se libera sola en unos días.
   - Datos fiscales: *Tax information is not available* → *Not Registered* (particular sin IVA).
-- **Alerta de presupuesto** `presupuesto-cero`: presupuesto mensual mínimo, aviso por correo al
-  **1 %** del gasto real. Solo avisa (no apaga nada) y llega con unas horas de retraso.
-- Recomendado: **MFA** activado en el usuario de la consola.
+- **Alerta de presupuesto** `presupuesto-cero`: presupuesto mensual mínimo, con aviso por correo
+  al **1 %** del gasto real. Solo avisa (no apaga nada) y llega con unas horas de retraso.
+- Recomendado: **MFA** (un segundo factor, como una app de códigos) en el usuario de la consola.
+  Quien entre en la consola puede borrar el servidor entero.
 
 Límites Always Free que no hay que pasar (en total, entre todas las instancias): **4 OCPU y
-24 GB** en ARM, **200 GB** de disco.
+24 GB** en ARM, **200 GB** de disco, **20 GB** de Object Storage (§ 12).
 
 ---
 
 ## 3. Clave SSH
 
-Se genera en el PC (PowerShell). La privada no sale nunca de ahí; al servidor solo va el `.pub`.
+**La idea.** SSH es la forma de abrir una terminal en el servidor a través de Internet, cifrada.
+En vez de contraseña se usa un **par de claves**:
+
+| Fichero | Qué es | Dónde está |
+|---|---|---|
+| `fitness_oracle` | Clave **privada**. Es la que demuestra que eres tú. | **Solo** en el PC. Nunca se copia ni se comparte. |
+| `fitness_oracle.pub` | Clave **pública**. Se puede enseñar sin problema. | En el servidor (`~/.ssh/authorized_keys`) |
+
+Al conectar, el servidor comprueba que tienes la privada que corresponde a una de las públicas
+que tiene apuntadas, sin que la privada viaje nunca por la red. Es mucho más seguro que una
+contraseña: no se puede adivinar probando.
+
+Se genera en el PC (PowerShell):
 
 ```powershell
 ssh-keygen -t ed25519 -C "fitness-oracle" -f "$HOME\.ssh\fitness_oracle"
 ```
 
-- Usar `"$HOME\.ssh\..."` y no `~/.ssh/...`: PowerShell no expande `~` al pasárselo a programas
+- `-t ed25519`: el tipo de clave moderno (corta y segura). `-C`: un comentario para reconocerla.
+  `-f`: dónde guardarla. Crea los dos ficheros de la tabla.
+- Se usa `"$HOME\.ssh\..."` y no `~/.ssh/...`: PowerShell no expande `~` al pasárselo a programas
   externos y `ssh-keygen` falla con *No such file or directory*.
-- Con **passphrase**: si alguien copia el archivo, no le sirve sin ella.
+- Con **passphrase** (contraseña de la propia clave): si alguien copiara el fichero, no le
+  serviría sin ella.
 
 ---
 
 ## 4. Red (VCN)
 
+**La idea.** Antes de crear la máquina hay que crear **su red**: una VCN (*Virtual Cloud
+Network*) es una red privada virtual dentro de Oracle, como la red de casa pero en la nube.
+Dentro tiene **subredes**. La **pública** tiene salida a Internet a través de un *Internet
+Gateway* (la "puerta" de la red); ahí va el servidor.
+
 Menú ☰ → **Networking** → **Virtual Cloud Networks** → **Start VCN Wizard** →
 *Create VCN with Internet Connectivity*, nombre `fitness-vcn`, CIDR por defecto.
 
-El asistente crea la VCN, una subred pública, otra privada (no se usa), el Internet Gateway, el
-NAT Gateway y las Security Lists. Todo gratis. La subred pública usa la
-`Default Security List for fitness-vcn`.
+- **CIDR** es la forma de escribir un rango de IPs: `10.0.0.0/16` son todas las que empiezan por
+  `10.0.`. Son IPs privadas, solo valen dentro de la VCN.
+- El asistente crea la VCN, una subred pública, otra privada (no se usa), el Internet Gateway, el
+  NAT Gateway y las **Security Lists** (el firewall de la red, § 7). Todo gratis.
+- La subred pública usa la `Default Security List for fitness-vcn`.
 
 ---
 
 ## 5. Instancia e IP reservada
 
+**La idea.** La **instancia** es la máquina virtual. La **forma** (*shape*) es su tamaño: cuántas
+CPU y cuánta memoria. Su IP pública, por defecto, es **efímera**: si se borra y se recrea la
+instancia, cambia, y el dominio dejaría de apuntar a ella. Una IP **reservada** es tuya aunque la
+instancia desaparezca.
+
 **Compute** → **Instances** → **Create instance**:
 
-- Nombre `fitness-server`, imagen **Canonical Ubuntu 24.04** (no la *Minimal*), forma
-  **`VM.Standard.A1.Flex`** con 2 OCPU / 12 GB.
+- Nombre `fitness-server`, imagen **Canonical Ubuntu 24.04** (no la *Minimal*, que trae muy
+  pocas herramientas), forma **`VM.Standard.A1.Flex`** con 2 OCPU / 12 GB.
 - Red: `fitness-vcn` / `public subnet-fitness-vcn`, con IP pública.
-- SSH: subir **solo** `fitness_oracle.pub`, **una vez** (si se añade dos veces queda duplicada
-  en la misma línea).
+- SSH: subir **solo** `fitness_oracle.pub`, **una vez** (si se añade dos veces queda duplicada en
+  la misma línea de `authorized_keys`).
 - Shielded instance (Secure Boot, etc.) desactivado; plugins del Cloud Agent por defecto.
 
-Como casi nunca hay capacidad, se creó con el **script de reintento** de § 14.
+Como casi nunca hay capacidad ARM libre, se creó con el **script de reintento** de § 14.
 
 **IP reservada**: instancia → **Networking** → VNIC primaria → **IP administration** → ⋮ en la IP
 privada → **Edit** → *Reserved public IP* → crear `fitness-ip`. Si no deja pasar directamente de
-*Ephemeral* a *Reserved*, primero *No public IP* y luego *Reserved*. Así la IP no cambia aunque
-se borre y recree la instancia, y el dominio sigue apuntando bien.
+*Ephemeral* a *Reserved*, primero *No public IP* y luego *Reserved*. (La VNIC es la "tarjeta de
+red" virtual de la instancia.)
 
 Primera conexión (el usuario por defecto de la imagen es `ubuntu`):
 
@@ -120,12 +171,26 @@ Primera conexión (el usuario por defecto de la imagen es `ubuntu`):
 ssh -i "$HOME\.ssh\fitness_oracle" ubuntu@143.47.44.36
 ```
 
+`-i` indica qué clave privada usar. La primera vez pregunta si confías en la **huella** del
+servidor (su identificación): se contesta `yes` y queda guardada en `~/.ssh/known_hosts`. Si un
+día cambiara, SSH avisaría, porque podría ser otro servidor haciéndose pasar por el tuyo.
+
 ---
 
 ## 6. SSH endurecido y usuario propio
 
+**La idea.** En cuanto un servidor tiene IP pública, empiezan a llegar robots probando
+contraseñas por SSH (miles al día). "Endurecer" es cerrar todo lo que no hace falta:
+
+- Solo se entra con **clave**, nunca con contraseña: los robots no tienen nada que adivinar.
+- **Root** (el administrador total) no puede entrar directamente. Se entra con un usuario normal
+  y se usa `sudo` para lo que necesite permisos de administrador: queda registrado y hay que
+  hacerlo a propósito.
+- Solo pueden entrar los usuarios de una **lista** (`AllowUsers`).
+
 > Mantener **una sesión abierta** mientras se toca SSH y probar siempre desde **otra ventana**.
-> Si algo sale mal, se arregla desde la sesión que sigue abierta.
+> Si algo sale mal, se arregla desde la sesión que sigue abierta. Si se cierran todas con una
+> configuración rota, no hay forma de volver a entrar (§ 14).
 
 **Sistema al día:**
 
@@ -133,22 +198,29 @@ ssh -i "$HOME\.ssh\fitness_oracle" ubuntu@143.47.44.36
 sudo apt update && sudo apt full-upgrade -y
 ```
 
+`apt update` descarga la lista de versiones disponibles; `full-upgrade` instala las nuevas.
+`-y` contesta "sí" a la pregunta de confirmación.
+
 **Usuario propio con sudo** (su contraseña solo sirve para `sudo`, no para entrar):
 
 ```bash
-sudo adduser dani
-sudo usermod -aG sudo dani
+sudo adduser dani                                   # crea el usuario (pide una contraseña)
+sudo usermod -aG sudo dani                          # lo añade (-a) al grupo (-G) "sudo"
 sudo mkdir -p /home/dani/.ssh
-sudo cp ~/.ssh/authorized_keys /home/dani/.ssh/
-sudo chown -R dani:dani /home/dani/.ssh
-sudo chmod 700 /home/dani/.ssh
-sudo chmod 600 /home/dani/.ssh/authorized_keys
+sudo cp ~/.ssh/authorized_keys /home/dani/.ssh/     # la misma clave pública que "ubuntu"
+sudo chown -R dani:dani /home/dani/.ssh             # que sea de dani, no de root
+sudo chmod 700 /home/dani/.ssh                      # carpeta: solo dani
+sudo chmod 600 /home/dani/.ssh/authorized_keys      # fichero: solo dani (lectura y escritura)
 ```
+
+SSH **ignora** `authorized_keys` si otros usuarios pueden escribir en él: por eso los `chown` y
+`chmod`. Los números de `chmod` son permisos: `7` = leer, escribir y entrar; `6` = leer y
+escribir; `0` = nada; en orden: dueño, grupo, resto.
 
 Comprobar en otra ventana que `dani` entra y que `sudo whoami` responde `root` **antes** de
 seguir.
 
-**Configuración de SSH** en `/etc/ssh/sshd_config.d/10-hardening.conf`:
+**Configuración de SSH** en `/etc/ssh/sshd_config.d/10-hardening.conf` (`sudo nano` para editar):
 
 ```
 # Solo se entra con clave, nunca con contraseña
@@ -157,8 +229,8 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 # Root no puede entrar por SSH (se usa sudo desde tu usuario)
 PermitRootLogin no
-# Solo tu usuario puede entrar por SSH (ni siquiera "ubuntu")
-AllowUsers dani
+# Solo estos usuarios pueden entrar por SSH (ni siquiera "ubuntu"); "deploy" se añadió en § 13
+AllowUsers dani deploy
 ```
 
 ¿Por qué un archivo en `sshd_config.d/` con `10-` delante? `sshd` lee esos archivos en orden
@@ -167,11 +239,16 @@ bajo, nuestra configuración gana a la que trae la imagen de Oracle (`60-cloudim
 
 ```bash
 sudo sshd -t                     # valida la sintaxis (sin salida = bien)
-sudo systemctl restart ssh
+sudo systemctl restart ssh       # aplica los cambios (las sesiones abiertas siguen)
 sudo sshd -T | grep -Ei 'passwordauthentication|kbdinteractive|permitrootlogin|allowusers'
 ```
 
-**Actualizaciones de seguridad automáticas**: en esta imagen ya vienen activadas.
+`sshd -T` muestra la configuración **que de verdad se aplica**, ya juntados todos los ficheros.
+Debe salir `passwordauthentication no`, `kbdinteractiveauthentication no`, `permitrootlogin no`
+y `allowusers dani deploy`.
+
+**Actualizaciones de seguridad automáticas**: en esta imagen ya vienen activadas. Ubuntu instala
+solo los parches de seguridad cada día (*unattended upgrades*):
 
 ```bash
 cat /etc/apt/apt.conf.d/20auto-upgrades
@@ -180,15 +257,23 @@ cat /etc/apt/apt.conf.d/20auto-upgrades
 ```
 
 Si no existiera: `sudo apt install -y unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades`.
+Algunas actualizaciones (las del núcleo) necesitan reiniciar: lo indica
+`/var/run/reboot-required` (ver la chuleta, § 15).
 
 ---
 
 ## 7. Firewall en dos capas
 
-El tráfico de Internet pasa por **dos filtros** y hay que abrir los puertos en los dos.
+**La idea.** Un firewall decide qué conexiones pueden entrar según el **puerto** (el "número de
+puerta" de cada servicio: 22 = SSH, 80 = HTTP, 443 = HTTPS). Aquí hay **dos** firewalls seguidos,
+y una conexión solo llega si los dos la dejan pasar:
 
-**Capa 1 — Security List** (fuera de la máquina, en la consola): `fitness-vcn` → **Security** →
-`Default Security List for fitness-vcn` → **Add Ingress Rules**:
+```
+Internet ──▶ Capa 1: Security List (Oracle, fuera de la máquina) ──▶ Capa 2: iptables (dentro) ──▶ servicio
+```
+
+**Capa 1 — Security List** (en la consola): `fitness-vcn` → **Security** →
+`Default Security List for fitness-vcn` → **Add Ingress Rules** (*ingress* = tráfico de entrada):
 
 | Stateless | Source CIDR | Protocolo | Puerto destino | Descripción |
 |---|---|---|---|---|
@@ -196,9 +281,14 @@ El tráfico de Internet pasa por **dos filtros** y hay que abrir los puertos en 
 | No | `0.0.0.0/0` | TCP | 80 | HTTP |
 | No | `0.0.0.0/0` | TCP | 443 | HTTPS |
 
+- `0.0.0.0/0` = desde cualquier IP. El 22 tiene que estar abierto a todo porque GitHub entra por
+  SSH desde IPs que cambian (§ 13); lo protege que solo se entra con clave (§ 6).
+- *Stateless: No* = las respuestas a una conexión permitida salen solas, sin reglas extra.
+
 **Capa 2 — iptables** (dentro de la máquina). La imagen de Ubuntu de Oracle trae reglas propias
 que **rechazan todo menos SSH**. Es la trampa típica: se abre la Security List y no funciona nada.
-Las reglas se evalúan de arriba abajo, así que 80 y 443 van **antes del `REJECT`**:
+Las reglas se miran de arriba abajo y gana la primera que encaja, así que 80 y 443 van **antes
+del `REJECT`**:
 
 ```bash
 sudo iptables -L INPUT -n --line-numbers    # ver en qué posición está el REJECT
@@ -207,17 +297,21 @@ sudo iptables -I INPUT <pos-del-REJECT + 1> -p tcp -m state --state NEW --dport 
 sudo netfilter-persistent save              # sin esto se pierden al reiniciar
 ```
 
+- `-L INPUT -n --line-numbers`: lista las reglas de entrada, numeradas.
+- `-I INPUT <pos>`: **inserta** la regla en esa posición (empujando el `REJECT` hacia abajo).
+- `--state NEW --dport 80 -j ACCEPT`: acepta conexiones nuevas al puerto 80.
+
 Estado final:
 
 ```
-num  target  prot  ...                          
-1    ACCEPT  0     ... state RELATED,ESTABLISHED
-2    ACCEPT  1     ...                          (icmp)
-3    ACCEPT  0     ...                          (lo)
+num  target  prot  ...
+1    ACCEPT  0     ... state RELATED,ESTABLISHED   ← respuestas de conexiones ya aceptadas
+2    ACCEPT  1     ...                          (icmp, el "ping")
+3    ACCEPT  0     ...                          (lo, el propio servidor hablando consigo)
 4    ACCEPT  6     ... state NEW tcp dpt:22
 5    ACCEPT  6     ... state NEW tcp dpt:80
 6    ACCEPT  6     ... state NEW tcp dpt:443
-7    REJECT  0     ... reject-with icmp-host-prohibited
+7    REJECT  0     ... reject-with icmp-host-prohibited   ← todo lo demás, rechazado
 ```
 
 > **Docker se salta la cadena `INPUT`.** Un puerto publicado con `ports:` en Compose queda abierto
@@ -229,8 +323,10 @@ num  target  prot  ...
 
 ## 8. Docker
 
-Desde el **repositorio oficial de Docker** (el paquete `docker.io` de Ubuntu va atrasado). apt
-detecta solo que la máquina es ARM y baja los paquetes `arm64`.
+**La idea.** La app corre en **contenedores** Docker (§ 11.0). En el servidor hace falta el
+motor de Docker y el plugin de Compose. Se instalan desde el **repositorio oficial de Docker**,
+porque el paquete `docker.io` de Ubuntu va atrasado. apt detecta solo que la máquina es ARM y
+baja los paquetes `arm64`.
 
 ```bash
 sudo apt-get update
@@ -251,6 +347,12 @@ sudo apt-get update
 sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 ```
 
+- El `curl ... gpg` descarga la **firma** de Docker: apt la usa para comprobar que los paquetes
+  vienen de verdad de Docker y no han sido manipulados.
+- El fichero `docker.sources` le dice a apt **dónde** está el repositorio de Docker. `Suites`
+  se rellena solo con el nombre de la versión de Ubuntu (`noble` en la 24.04).
+- `docker-ce` es el motor; `docker-compose-plugin` añade `docker compose`.
+
 **Límite de logs** (por defecto crecen sin límite y pueden llenar el disco). Solo afecta a los
 contenedores creados después:
 
@@ -264,46 +366,60 @@ EOF
 sudo systemctl restart docker
 ```
 
-**Docker sin `sudo`**: `sudo usermod -aG docker dani` y volver a entrar por SSH.
+Es el límite **por defecto** de este servidor. `compose.prod.yaml` lo repite (§ 12.5) para que
+el límite viaje con el proyecto y no dependa de cómo esté configurado cada servidor.
+
+**Docker sin `sudo`**: `sudo usermod -aG docker dani` y volver a entrar por SSH (los grupos se
+leen al iniciar sesión).
 
 > El grupo `docker` **equivale a root**: quien lanza contenedores puede montar el disco entero
 > del servidor dentro de uno. Aquí no añade riesgo porque `dani` ya tiene `sudo`, pero no se
-> mete nunca en ese grupo a un usuario que no deba ser administrador.
+> mete nunca en ese grupo a un usuario que no deba ser administrador. Por eso `deploy` (§ 13)
+> **no** está en él.
 
 ---
 
 ## 9. Dominio con DuckDNS
 
+**La idea.** Un **dominio** es un nombre fácil de recordar que apunta a una IP. El **DNS** es la
+"agenda" de Internet que traduce el nombre a la IP. **DuckDNS** da subdominios gratis
+(`algo.duckdns.org`). Hace falta un dominio por dos motivos: es más cómodo que una IP, y
+**Let's Encrypt no da certificados HTTPS a IPs sueltas**, solo a dominios (§ 11.0).
+
 En [duckdns.org](https://www.duckdns.org): subdominio `forja-gym`, *current ip* `143.47.44.36`.
 
 - El **token** de DuckDNS es una contraseña (permite cambiar a dónde apunta el dominio): no se
   comparte ni se sube a ningún repo.
-- Como la IP es reservada, **no hace falta** el script de actualización automática de DuckDNS.
-- Los nombres no admiten puntos: `forja.gym.duckdns.org` sería un subdominio de `gym.duckdns.org`
-  (de otra persona) y resuelve a su IP.
+- Como la IP es reservada (§ 5), **no hace falta** el script de actualización automática de
+  DuckDNS (ese script es para IPs que cambian, como las de casa).
+- Los nombres no admiten puntos: `forja.gym.duckdns.org` sería un subdominio de
+  `gym.duckdns.org` (de otra persona) y resuelve a su IP.
+
+Comprobar desde el PC:
 
 ```powershell
 Resolve-DnsName forja-gym.duckdns.org     # debe dar 143.47.44.36
 ```
 
-En la tarjeta del despliegue: `SITE_ADDRESS=forja-gym.duckdns.org` en el `.env` del servidor →
-Caddy pide el certificado HTTPS a Let's Encrypt (ver `setup-prod.md` § 8).
+Con `SITE_ADDRESS=forja-gym.duckdns.org` en el `.env` del servidor, Caddy pide el certificado
+HTTPS a Let's Encrypt (§ 11.0 y `setup-prod.md` § 8).
 
 ---
 
 ## 10. Comprobaciones
 
-Las de la tarjeta, todas superadas:
+Las de la tarjeta, todas superadas. Cada una demuestra una de las cosas de las secciones
+anteriores:
 
-| Comprobación | Cómo (desde el PC salvo que se diga) | Resultado esperado |
-|---|---|---|
-| Entrar con clave | `ssh -i "$HOME\.ssh\fitness_oracle" dani@143.47.44.36` | Entra |
-| Contraseña rechazada | `ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password dani@143.47.44.36` | `Permission denied (publickey)` |
-| Root rechazado | `ssh -i "$HOME\.ssh\fitness_oracle" root@143.47.44.36` | Rechazado |
-| Arquitectura | `uname -m` (en el servidor) | `aarch64` |
-| Docker | `docker run --rm hello-world` (en el servidor, sin sudo) | `Hello from Docker!` |
-| Puerto 80 desde Internet | `docker run -d --name nginx-prueba --restart unless-stopped -p 80:80 nginx:alpine` en el servidor; `curl.exe -I http://forja-gym.duckdns.org` | `HTTP/1.1 200 OK` |
-| Tras reiniciar | `sudo reboot` y repetir el `curl` | Sigue respondiendo (firewall persistente + Docker arranca solo) |
+| Comprobación | Cómo (desde el PC salvo que se diga) | Resultado esperado | Qué demuestra |
+|---|---|---|---|
+| Entrar con clave | `ssh -i "$HOME\.ssh\fitness_oracle" dani@143.47.44.36` | Entra | La clave y el usuario (§ 3, § 6) |
+| Contraseña rechazada | `ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password dani@143.47.44.36` | `Permission denied (publickey)` | Ni siquiera ofrece la contraseña (§ 6) |
+| Root rechazado | `ssh -i "$HOME\.ssh\fitness_oracle" root@143.47.44.36` | Rechazado | `PermitRootLogin no` (§ 6) |
+| Arquitectura | `uname -m` (en el servidor) | `aarch64` | Es ARM: las imágenes deben ser `arm64` |
+| Docker | `docker run --rm hello-world` (en el servidor, sin sudo) | `Hello from Docker!` | Docker instalado y `dani` en el grupo (§ 8) |
+| Puerto 80 desde Internet | `docker run -d --name nginx-prueba --restart unless-stopped -p 80:80 nginx:alpine` en el servidor; `curl.exe -I http://forja-gym.duckdns.org` | `HTTP/1.1 200 OK` | Las dos capas del firewall y el dominio (§ 7, § 9) |
+| Tras reiniciar | `sudo reboot` y repetir el `curl` | Sigue respondiendo | Reglas de iptables guardadas y Docker arranca solo |
 
 Después se borró la prueba: `docker rm -f nginx-prueba && docker image rm nginx:alpine`.
 
@@ -663,6 +779,10 @@ Esta sección cubre los mínimos de cualquier servicio en producción:
 | `restore.sh` | Volver a un backup (probado de verdad, ver § 12.6) |
 | Límite de logs | Que los logs de Docker no llenen el disco |
 | UptimeRobot | Un email cuando la app deja de responder |
+
+> **Estado (2026-12-17):** todo en marcha. Backup diario por cron con copia en el bucket,
+> monitor de UptimeRobot avisando por email, límite de logs aplicado, y restauración probada en
+> el PC con un backup real de producción.
 
 ### 12.0 Las ideas antes de los comandos
 
@@ -1070,6 +1190,7 @@ ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
 | `Permission denied (publickey)` | La clave de `SSH_KEY` no está en `/home/deploy/.ssh/authorized_keys`, o falta `deploy` en `AllowUsers`. |
 | `sudo: a password is required` | Falta `/etc/sudoers.d/deploy`, o la ruta del script no coincide exactamente. |
 | `ERROR: ... no arranca. Volviendo a ...` | La versión nueva no llega a healthy. Producción sigue en la anterior. Mirar `docker compose logs --tail 200 api` en el servidor. |
+| `An error occurred trying to start process '/usr/bin/bash' with working directory '.../workout-service'. No such file or directory` | Un paso `run:` **antes** del checkout. En `fitness-api/ci.yml` todos los `run:` se ejecutan en `workout-service/` (`defaults.run.working-directory`), y esa carpeta no existe hasta descargar el código. Pasó al estrenar el despliegue automático (PR #40): el paso que calcula el tag iba antes del checkout. Regla: en ese workflow, ningún `run:` antes de `actions/checkout`. |
 | Falla la prueba de humo pero el deploy fue bien | Mirar Caddy (`docker compose logs caddy`) y abrir la URL a mano. |
 
 **¿Y si el servidor está apagado al hacer merge?** El job `deploy` falla (no conecta) y llega el
