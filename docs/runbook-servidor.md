@@ -313,7 +313,8 @@ La app está en `https://forja-gym.duckdns.org`. Esta sección explica **cómo s
 **cómo funciona por dentro**, para poder repetirlo o arreglar algo sin tener que adivinar.
 
 Se hizo **a mano a propósito**: así se entiende cada pieza antes de automatizarla en las
-tarjetas siguientes (GHCR, CI/CD).
+tarjetas siguientes. Desde la tarjeta de GHCR, el servidor ya **no construye** las imágenes:
+las descarga ya hechas (ver § 11.3).
 
 ### 11.0 Las ideas antes de los comandos
 
@@ -367,21 +368,21 @@ certificados en otro volumen (`caddy-data`).
 
 | Fichero | Qué es | ¿En git? |
 |---|---|---|
-| `compose.prod.yaml` | La "receta": qué contenedores hay, cómo se configuran y cómo se conectan. | Sí |
+| `compose.prod.yaml` | La "receta": qué contenedores hay, de qué imagen sale cada uno, cómo se configuran y cómo se conectan. | Sí |
 | `Caddyfile` | Las reglas de reparto de Caddy (qué rutas van al API y cuáles al front). | Sí |
 | `.env` | Las contraseñas y secretos. Compose los mete donde el YAML pone `${...}`. | **No, nunca** |
 
 ### 11.1 Traer el código al servidor
 
 ```bash
-mkdir -p ~/fitness-app && cd ~/fitness-app            # carpeta para los dos repos
+mkdir -p ~/fitness-app && cd ~/fitness-app
 git clone https://github.com/Fandikoos/fitness-api.git
-git clone https://github.com/Fandikoos/fitness-web.git
 ```
 
-Tienen que quedar **uno al lado del otro**, igual que en el PC, porque `compose.prod.yaml`
-busca el front en `../../fitness-web`. Los repos son públicos, así que no hace falta ninguna
-clave para clonarlos.
+Del repo solo se usan `compose.prod.yaml` y el `Caddyfile`: el código ya viene compilado dentro
+de las imágenes, así que el repo del front no hace falta en el servidor. (En el primer despliegue
+se clonó también `fitness-web` porque las imágenes se construían aquí; puede quedarse o borrarse.)
+Los repos son públicos, así que no hace falta ninguna clave para clonarlos.
 
 ### 11.2 Crear el `.env` con los secretos
 
@@ -405,6 +406,8 @@ JWT_SECRET=$(openssl rand -base64 48)
 SITE_ADDRESS=forja-gym.duckdns.org
 CORS_ORIGIN=https://forja-gym.duckdns.org
 COMPOSE_FILE=compose.prod.yaml
+API_TAG=latest
+WEB_TAG=latest
 EOF
 chmod 600 .env   # por si acaso: lectura y escritura solo para mi usuario
 ls -l .env       # debe mostrar -rw-------
@@ -417,6 +420,8 @@ ls -l .env       # debe mostrar -rw-------
 - `COMPOSE_FILE` es una comodidad: Compose lo lee del `.env` y así basta con escribir
   `docker compose ps` en vez de `docker compose -f compose.prod.yaml ps`.
 - `CORS_ORIGIN` no hace falta (front y API comparten dominio), pero no estorba.
+- `API_TAG` y `WEB_TAG` no son secretos: dicen **qué versión** de cada imagen se despliega
+  (ver § 11.3). `latest` vale para empezar; al actualizar se pone el tag exacto (§ 11.5).
 
 > 🔑 Los tres secretos están guardados también en el **gestor de contraseñas**. Si se perdiera
 > el servidor, sin ellos no se podría restaurar una copia de la base de datos.
@@ -424,17 +429,36 @@ ls -l .env       # debe mostrar -rw-------
 > 📍 **Todos los comandos `docker compose` se ejecutan en `~/fitness-app/fitness-api/workout-service`.**
 > Ahí están el `compose.prod.yaml` y el `.env`. Desde otra carpeta, Compose no los encuentra.
 
-### 11.3 Construir y arrancar
+### 11.3 Descargar las imágenes y arrancar
+
+**De dónde salen las imágenes.** No se construyen en el servidor. Tras cada merge a `main`, la
+CI de cada repo (job `publish` de `.github/workflows/ci.yml`) construye la imagen para ARM y la
+sube a **GHCR** (GitHub Container Registry, `ghcr.io`), un almacén de imágenes Docker. El
+servidor solo las descarga:
+
+```
+merge a main ─▶ CI: tests ─▶ construye la imagen ─▶ ghcr.io ─▶ servidor: docker compose pull
+```
+
+Cada imagen se publica con dos **tags** (etiquetas de versión):
+
+| Tag | Qué es |
+|---|---|
+| `sha-1a2b3c4` | Los 7 primeros caracteres del commit. Dice **exactamente** qué código hay dentro. |
+| `latest` | La última de `main`. Cómodo, pero no dice qué versión es. |
+
+El `.env` elige cuál usar con `API_TAG` y `WEB_TAG`, y `compose.prod.yaml` monta el nombre
+completo, p. ej. `ghcr.io/fandikoos/fitness-api:${API_TAG}`. Si falta alguno, Compose no arranca
+y avisa con "Falta API_TAG en el .env".
 
 ```bash
-docker compose build   # construye las imágenes del api y del front a partir del código
+docker compose pull    # descarga las imágenes de los tags del .env (y las de mysql y caddy)
 docker compose up -d   # arranca los 4 contenedores; -d = en segundo plano
 docker compose ps      # muestra en qué estado está cada uno
 ```
 
-- **`build`** sigue los `Dockerfile` de cada repo: compila el backend con Maven y el front con
-  npm. La primera vez tarda varios minutos porque lo descarga todo. Como se construye en el
-  propio servidor (que es ARM), las imágenes salen directamente para ARM.
+- **`pull`** descarga las imágenes. Los paquetes de GHCR son **públicos**, así que no hace falta
+  iniciar sesión. Es mucho más rápido que construir, y el servidor no gasta CPU compilando.
 - **`up -d`** crea la red, los volúmenes y los contenedores. Los arranca **en orden**, porque
   cada uno espera al anterior (`depends_on` en el YAML):
 
@@ -485,16 +509,30 @@ docker compose logs caddy | grep -iE "certificate|obtain|error"
 
 ### 11.5 Actualizar la app con cambios nuevos
 
-Mientras no esté la tarjeta de GHCR, actualizar es repetir el build con el código nuevo:
+Actualizar es **cambiar el tag** en el `.env` y descargar esa versión.
+
+1. **Buscar el tag.** En GitHub → *Actions*, el último run de `main` con `publish` en verde: el
+   commit sale con sus 7 caracteres (`1a2b3c4`), y el tag es `sha-1a2b3c4`. También aparece en el
+   perfil de GitHub → *Packages* → `fitness-api` / `fitness-web`.
+2. **Desplegarlo:**
 
 ```bash
-cd ~/fitness-app/fitness-api && git pull    # baja los cambios del backend
-cd ~/fitness-app/fitness-web && git pull    # baja los cambios del front
 cd ~/fitness-app/fitness-api/workout-service
-docker compose build                        # reconstruye las imágenes
-docker compose up -d                        # recrea solo los contenedores que han cambiado
-docker image prune -f                       # borra las imágenes viejas que ya no se usan
+sed -i 's/^API_TAG=.*/API_TAG=sha-1a2b3c4/' .env   # cambia SOLO la línea API_TAG (WEB_TAG igual)
+docker compose pull                                 # descarga la versión nueva
+docker compose up -d                                # recrea solo los contenedores que han cambiado
+docker image prune -f                               # borra las imágenes viejas que ya no se usan
 ```
+
+- `sed -i 's/^API_TAG=.*/.../' .env` busca la línea que empieza por `API_TAG=` y la reemplaza
+  entera, sin abrir el fichero (y sin enseñar los secretos en pantalla).
+- Si cambian `compose.prod.yaml` o el `Caddyfile`, antes hay que hacer `git pull` en
+  `~/fitness-app/fitness-api`.
+
+**Volver a la versión anterior (rollback).** Es lo mismo, pero con el tag anterior: como cada
+versión tiene su propio tag, la imagen vieja sigue en GHCR. Ojo: si la versión nueva aplicó una
+migración que borra columnas o tablas, la anterior puede no arrancar (lo trata la tarjeta de
+despliegue automático).
 
 Los datos no se pierden: viven en el volumen `mysql-data`, no dentro del contenedor. Si hay
 migraciones nuevas, Flyway aplica **solo las nuevas** al arrancar el API.

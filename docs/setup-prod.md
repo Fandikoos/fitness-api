@@ -520,7 +520,7 @@ basta: es una única zona para todos.
 ### Por qué un compose aparte
 
 `compose.yaml` es para **desarrollar**: MySQL en el 3307 para conectarte desde IntelliJ, sin datos
-persistentes, todo cómodo. `compose.prod.yaml` es **casi el que se usará en el servidor**: probarlo
+persistentes, todo cómodo. `compose.prod.yaml` es **el que corre en el servidor**: probarlo
 en tu PC primero permite depurar los fallos aquí, no por SSH.
 
 | | `compose.yaml` (dev) | `compose.prod.yaml` |
@@ -572,26 +572,32 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 
 ```bash
 # Desde workout-service/
-docker compose -f compose.prod.yaml up -d --build # construye las imágenes (API y front) y arranca
+docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build # construye las imágenes (API y front) y arranca
                                                   # → la app en http://localhost
-docker compose -f compose.prod.yaml ps            # estado (esperar a "healthy")
-docker compose -f compose.prod.yaml logs -f api   # logs del API
-docker compose -f compose.prod.yaml down          # para y borra contenedores (los DATOS se quedan)
-docker compose -f compose.prod.yaml down -v       # ⚠️ también borra el volumen: BD vacía
+docker compose -f compose.prod.yaml -f compose.build.yaml ps            # estado (esperar a "healthy")
+docker compose -f compose.prod.yaml -f compose.build.yaml logs -f api   # logs del API
+docker compose -f compose.prod.yaml -f compose.build.yaml down          # para y borra contenedores (los DATOS se quedan)
+docker compose -f compose.prod.yaml -f compose.build.yaml down -v       # ⚠️ también borra el volumen: BD vacía
 ```
 
 > Sin `-f`, `docker compose` usa `compose.yaml` (dev). Con `-f compose.prod.yaml`, el de producción.
+>
+> **¿Y `compose.build.yaml`?** En el servidor las imágenes no se construyen: se descargan de
+> GitHub Container Registry (GHCR), donde las publica la CI tras cada merge (`.github/workflows/ci.yml`,
+> job `publish`). Esas imágenes son para ARM, y el PC es x86. `compose.build.yaml` añade el `build:`
+> para construirlas en el PC. Con dos `-f`, Compose junta los ficheros y el segundo manda.
+> El `.env` del PC necesita `API_TAG=local` y `WEB_TAG=local` (el valor da igual, pero tienen que existir).
 
 ### Lista de comprobación (resultado real)
 
 | Comprobación | Comando | Resultado |
 |---|---|---|
-| API sano | `docker compose -f compose.prod.yaml ps` | `Up (healthy)` |
+| API sano | `docker compose -f compose.prod.yaml -f compose.build.yaml ps` | `Up (healthy)` |
 | No corre como root | `docker exec workout-prod-api-1 whoami` | `app` |
 | Flags de la JVM | `docker exec workout-prod-api-1 sh -c 'tr "\0" " " < /proc/1/cmdline'` | `java -XX:MaxRAMPercentage=75 -jar app.jar` |
 | Memoria con límite | `docker stats --no-stream` | API `344 MiB / 768 MiB`, MySQL `451 MiB / 1 GiB` |
-| Swagger apagado | `docker compose -f compose.prod.yaml exec caddy wget -S -qO /dev/null http://api:8080/v3/api-docs` (el API ya no publica el 8080) | `404` |
-| MySQL no publicado | `docker compose -f compose.prod.yaml ps` (columna PORTS) | `3306/tcp` sin `->` (solo interno) |
+| Swagger apagado | `docker compose -f compose.prod.yaml -f compose.build.yaml exec caddy wget -S -qO /dev/null http://api:8080/v3/api-docs` (el API ya no publica el 8080) | `404` |
+| MySQL no publicado | `docker compose -f compose.prod.yaml -f compose.build.yaml ps` (columna PORTS) | `3306/tcp` sin `->` (solo interno) |
 | La app no usa root en la BD | `SHOW GRANTS FOR workout;` | `ALL PRIVILEGES ON workout_db.*` y nada más |
 | Recorrido completo | registro → login → programa → rutina → sesión de hoy | `201` en todo; sesión de mañana → `400` |
 | Persistencia | `down` + `up` y volver a hacer login | El usuario y la sesión siguen ahí |
@@ -630,7 +636,8 @@ http://localhost ──80──┼─▶ caddy ──/api/*, /actuator/health─
 
 | Fichero | Qué es |
 |---|---|
-| `compose.prod.yaml` | Añade los servicios `web` (build desde `../../fitness-web`) y `caddy`. Los dos repos tienen que estar clonados uno al lado del otro. |
+| `compose.prod.yaml` | Añade los servicios `web` (imagen de GHCR) y `caddy`. |
+| `compose.build.yaml` | Solo en el PC: construye `api` y `web` en local (`web` desde `../../fitness-web`, así que los dos repos tienen que estar clonados uno al lado del otro). |
 | `Caddyfile` | Las reglas de reparto: `/api/*` y `/actuator/health` → `api:8080`; el resto → `web:8080`. |
 | `.env` | Nueva variable opcional `SITE_ADDRESS` (ver abajo). |
 
@@ -688,11 +695,11 @@ funciona (`201`) y una petición con `Origin: https://evil.example` sigue dando 
 
 ```bash
 # Desde workout-service/
-docker compose -f compose.prod.yaml up -d --build --wait   # --wait: espera a que todo esté healthy
+docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build --wait   # --wait: espera a que todo esté healthy
 # → http://localhost
 
 # Probar HTTPS en local (el navegador avisará del certificado)
-SITE_ADDRESS=localhost docker compose -f compose.prod.yaml up -d caddy
+SITE_ADDRESS=localhost docker compose -f compose.prod.yaml -f compose.build.yaml up -d caddy
 # → https://localhost   (para volver a HTTP: repetir sin SITE_ADDRESS)
 ```
 
@@ -703,7 +710,7 @@ SITE_ADDRESS=localhost docker compose -f compose.prod.yaml up -d caddy
 
 | Comprobación | Cómo | Resultado |
 |---|---|---|
-| Todo sano | `docker compose -f compose.prod.yaml ps` | `mysql`, `api` y `web` `healthy`; `caddy` `Up` (la imagen de Caddy no trae healthcheck) |
+| Todo sano | `docker compose -f compose.prod.yaml -f compose.build.yaml ps` | `mysql`, `api` y `web` `healthy`; `caddy` `Up` (la imagen de Caddy no trae healthcheck) |
 | Solo Caddy publica puertos | columna PORTS | `80` y `443` en `caddy`; el resto sin `->` |
 | El API no es accesible directamente | `curl localhost:8080/actuator/health` | No conecta |
 | Front | `http://localhost/` | `200` |

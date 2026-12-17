@@ -115,7 +115,8 @@ Este es un proyecto de aprendizaje, así que:
 - Tests: `./mvnw test`
 - Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_SECRET=$(openssl rand -base64 32) ./mvnw spring-boot:run`
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
-- Stack de producción en local (MySQL con volumen + API en `prod` + front de `../../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`)
+- Stack de producción en local (MySQL con volumen + API en `prod` + front de `../../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`). `compose.prod.yaml` solo usa imágenes de GHCR (`ghcr.io/fandikoos/fitness-api:${API_TAG}` y `fitness-web:${WEB_TAG}`) y es el del servidor; `compose.build.yaml` añade el `build:` para el PC (las imágenes publicadas son solo arm64)
+- Publicación: el job `publish` de `.github/workflows/ci.yml` (solo en push a `main`, tras `test`) construye la imagen en un runner ARM y la sube a GHCR con tags `sha-<7>` y `latest`, usando el `GITHUB_TOKEN` (sin secretos propios)
 
 ## Manejo de errores
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:
