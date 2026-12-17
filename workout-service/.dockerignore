@@ -26,3 +26,6 @@ compose.yaml
 # Documentación suelta
 HELP.md
 *.md
+
+# Scripts de operación del servidor (backups): no pintan nada dentro de la imagen
+ops/

@@ -20,8 +20,9 @@ piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 
 9. [Dominio con DuckDNS](#9-dominio-con-duckdns)
 10. [Comprobaciones](#10-comprobaciones)
 11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos)
-12. [Problemas conocidos](#12-problemas-conocidos)
-13. [Chuleta de operación](#13-chuleta-de-operación)
+12. [Backups y monitorización](#12-backups-y-monitorización)
+13. [Problemas conocidos](#13-problemas-conocidos)
+14. [Chuleta de operación](#14-chuleta-de-operación)
 
 ---
 
@@ -55,7 +56,7 @@ día se gestiona la infraestructura con Terraform.
 - Al registrarse, el banco tiene que aprobar la verificación 3-D Secure de la tarjeta. Si la
   notificación no llega, es el banco el que bloquea el cargo: hay que llamarles.
 - La cuenta se pasó a **Pay As You Go** porque con la cuenta gratuita nunca había capacidad ARM
-  en Madrid (ver § 12). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
+  en Madrid (ver § 13). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
   etiqueta *Always Free-eligible*.
   - Al hacer el upgrade Oracle **retiene ~93 €** en la tarjeta como comprobación. No es un cobro
     y se libera sola en unos días.
@@ -105,7 +106,7 @@ NAT Gateway y las Security Lists. Todo gratis. La subred pública usa la
   en la misma línea).
 - Shielded instance (Secure Boot, etc.) desactivado; plugins del Cloud Agent por defecto.
 
-Como casi nunca hay capacidad, se creó con el **script de reintento** de § 12.
+Como casi nunca hay capacidad, se creó con el **script de reintento** de § 13.
 
 **IP reservada**: instancia → **Networking** → VNIC primaria → **IP administration** → ⋮ en la IP
 privada → **Edit** → *Reserved public IP* → crear `fitness-ip`. Si no deja pasar directamente de
@@ -642,7 +643,258 @@ actualizar): si deja de conectar, repetir el paso 1.
 
 ---
 
-## 12. Problemas conocidos
+## 12. Backups y monitorización
+
+En cuanto haya amigos registrando entrenamientos, esos datos **no se pueden perder**. Y hay
+muchas formas de perderlos: una migración mal escrita, un `docker compose down -v` sin querer, el
+disco lleno o que Oracle reclame la instancia. El otro problema: si la app se cae de madrugada,
+hay que enterarse **antes** que los usuarios.
+
+Esta sección cubre los mínimos de cualquier servicio en producción:
+
+| Pieza | Qué resuelve |
+|---|---|
+| `backup.sh` + cron | Una copia de la BD cada noche, guardada 7 días en el servidor |
+| Bucket de Object Storage | Una copia **fuera** del servidor, por si se pierde entero |
+| `restore.sh` | Volver a un backup (probado de verdad, ver § 12.6) |
+| Límite de logs | Que los logs de Docker no llenen el disco |
+| UptimeRobot | Un email cuando la app deja de responder |
+
+### 12.0 Las ideas antes de los comandos
+
+**`mysqldump`.** Genera un fichero `.sql` con las sentencias para recrear la base de datos:
+`CREATE TABLE` de cada tabla y `INSERT` con todas las filas. Restaurar es "ejecutar ese fichero".
+Con `--single-transaction`, la copia es una foto coherente de un instante, sin bloquear las
+tablas: la app sigue funcionando mientras se hace.
+
+**Regla 3-2-1.** 3 copias de los datos, en 2 soportes distintos, 1 fuera del sitio. La idea
+clave: **un backup en el mismo disco no es un backup**. Si se pierde el servidor, se pierden la
+BD y sus copias a la vez. Aquí: la BD + las copias en el servidor + las copias en el bucket.
+
+**Un backup que no se ha restaurado no es un backup.** Es muy habitual descubrir el día del
+desastre que los ficheros estaban vacíos o incompletos. Por eso `backup.sh` comprueba cada copia
+y la restauración se ha probado (§ 12.6).
+
+**Cuántos datos se pueden perder.** El backup es a las 4:00. Si la BD se rompe a las 23:00, se
+pierde lo del día (como mucho 24 horas). Para una app de entrenamientos entre amigos es
+aceptable; una tienda online necesitaría copias continuas.
+
+**Por qué el servidor no guarda ninguna clave para subir al bucket.** Oracle permite que una
+instancia se identifique **como ella misma** (*instance principal*): la propia nube sabe qué
+máquina hace la petición. Se le da permiso a "esta instancia" y listo, sin claves en un fichero
+que alguien pudiera robar. Además, el permiso solo deja **subir y leer**, no borrar: si alguien
+entrara en el servidor, no podría borrar las copias de fuera.
+
+**Monitor externo.** Un servicio que llama a la app cada 5 minutos y avisa por email si deja de
+responder. **Tiene que estar fuera del servidor**: si estuviera dentro, se caería con él y no
+avisaría nunca.
+
+**Ficheros** (en `fitness-api/workout-service/`):
+
+| Fichero | Qué es |
+|---|---|
+| `ops/backup.sh` | Dump → gzip → comprobación → subida al bucket → borra los de más de 7 días |
+| `ops/restore.sh` | Para el API, carga un backup en la BD y vuelve a arrancarlo. Pide confirmación. |
+| `compose.prod.yaml` | El bloque `x-logging` con el límite de logs |
+| `~/backups/` (solo en el servidor) | Las copias locales y `backup.log`. No está en git: son datos. |
+
+### 12.1 El bucket en Oracle (consola web)
+
+1. **Crear el bucket.** Menú → *Storage* → *Buckets* → *Create Bucket*.
+   - Nombre: `fitness-backups`. Tier: *Standard*. El resto, por defecto. Es **privado** por
+     defecto: no lo cambies.
+   - Al abrirlo, apunta el **Namespace** que aparece en los detalles (lo pide rclone).
+   - Coste: el cupo gratuito es de 20 GB, y cada backup ocupa unos KB.
+2. **Grupo dinámico** (el "quién"). Menú → *Identity & Security* → *Domains* → *Default* →
+   *Dynamic groups* → *Create*.
+   - Nombre: `fitness-servidor`.
+   - Regla: `instance.id = '<OCID de la instancia>'` (el OCID se copia de *Compute* → *Instances*
+     → la instancia → *OCID*). Así el grupo contiene **solo** esa máquina.
+3. **Política** (el "qué puede hacer"). Menú → *Identity & Security* → *Policies* → *Create
+   Policy*, en el compartimento raíz. Nombre `fitness-backups`. Con el editor manual:
+
+   ```
+   Allow dynamic-group fitness-servidor to read buckets in tenancy where target.bucket.name = 'fitness-backups'
+   Allow dynamic-group fitness-servidor to manage objects in tenancy where all {target.bucket.name = 'fitness-backups', any {request.permission = 'OBJECT_CREATE', request.permission = 'OBJECT_INSPECT', request.permission = 'OBJECT_READ'}}
+   ```
+
+   - La primera línea deja ver **ese** bucket (no los demás).
+   - La segunda deja crear, listar y leer objetos dentro de él. `manage objects` incluiría borrar,
+     pero el `where` lo limita a esos tres permisos. **No hay `OBJECT_DELETE`**: desde el servidor
+     no se puede borrar nada del bucket.
+
+### 12.2 rclone en el servidor
+
+**rclone** es una herramienta para copiar ficheros a almacenamientos en la nube (Object Storage,
+S3, Google Drive…). La versión de los repositorios de Ubuntu es antigua y no trae Oracle Object
+Storage, así que se instala la oficial:
+
+```bash
+cd /tmp
+curl -fsSLO https://downloads.rclone.org/rclone-current-linux-arm64.deb   # paquete para ARM
+sudo apt install ./rclone-current-linux-arm64.deb
+rclone version                                                         # 1.6x o superior
+```
+
+Configuración: un "remoto" llamado `oci`, sin ninguna clave:
+
+```bash
+mkdir -p ~/.config/rclone
+cat > ~/.config/rclone/rclone.conf <<'EOF'
+[oci]
+type = oracleobjectstorage
+provider = instance_principal_auth
+namespace = <Namespace del bucket>
+compartment = <OCID de la tenancy>
+region = eu-madrid-1
+EOF
+```
+
+- `provider = instance_principal_auth`: rclone se identifica como la instancia (§ 12.0).
+- El OCID de la tenancy está en el menú de usuario → *Tenancy*.
+
+Comprobar que tiene permiso (puede tardar un par de minutos tras crear la política):
+
+```bash
+rclone lsf oci:fitness-backups     # lista el bucket: vacío y sin error = funciona
+```
+
+### 12.3 El primer backup, a mano
+
+```bash
+BACKUP_REMOTE=oci:fitness-backups ~/fitness-app/fitness-api/workout-service/ops/backup.sh
+```
+
+Salida esperada:
+
+```
+2026-12-18 10:00:00 Inicio: /home/dani/backups/workout_db_2026-12-18_1000.sql.gz
+2026-12-18 10:00:01 OK: 8.0K
+2026-12-18 10:00:02 Subido a oci:fitness-backups
+2026-12-18 10:00:02 Fin
+```
+
+- `BACKUP_REMOTE=... comando` define la variable **solo** para ese comando.
+- Comprobar: `ls -lh ~/backups` y `rclone lsf oci:fitness-backups`. En los dos tiene que aparecer
+  el fichero (y en la consola de Oracle, dentro del bucket).
+- Para ver qué hay dentro sin descomprimir: `zcat ~/backups/workout_db_*.sql.gz | less`
+  (`q` para salir).
+
+### 12.4 Programarlo cada noche con cron
+
+**cron** es el programador de tareas de Linux. Cada usuario tiene su lista (`crontab`):
+
+```bash
+timedatectl | grep "Time zone"   # zona horaria del servidor (normalmente UTC)
+crontab -e                       # abre la lista; la primera vez pregunta el editor: nano (1)
+```
+
+Añadir al final esta línea (una sola línea):
+
+```
+0 4 * * * BACKUP_REMOTE=oci:fitness-backups $HOME/fitness-app/fitness-api/workout-service/ops/backup.sh >> $HOME/backups/backup.log 2>&1
+```
+
+- `0 4 * * *` = minuto 0, hora 4, cualquier día del mes, cualquier mes, cualquier día de la
+  semana. Es decir, todos los días a las 4:00 **en la hora del servidor**: con UTC, son las 5:00
+  en España en invierno y las 6:00 en verano.
+- `>> $HOME/backups/backup.log 2>&1` guarda la salida (y los errores, `2>&1`) en un log, al
+  final del fichero. Cron no tiene pantalla: sin esto, un fallo pasaría sin que nadie lo viera.
+
+Comprobar: `crontab -l` muestra la línea. Al día siguiente: `tail ~/backups/backup.log` y
+`ls -lh ~/backups`.
+
+### 12.5 Límite de logs de Docker
+
+Por defecto, Docker guarda los logs de cada contenedor **sin límite**. Con meses de logs de
+Spring pueden llenar el disco, y con el disco lleno se cae todo (MySQL incluido). En
+`compose.prod.yaml`, el bloque `x-logging` limita cada contenedor a 3 ficheros de 10 MB: al
+llenarse uno, Docker empieza otro y borra el más viejo.
+
+```yaml
+x-logging: &logs-limitados   # & = "ancla": le pone nombre a este bloque
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+# ...y en cada servicio:
+    logging: *logs-limitados   # * = "pega aquí el bloque con ese nombre"
+```
+
+El límite solo se aplica a contenedores **nuevos**. Tras hacer `git pull`, `docker compose up -d`
+recrea los cuatro (su configuración ha cambiado). Para comprobarlo:
+
+```bash
+docker inspect workout-prod-api-1 --format '{{.HostConfig.LogConfig}}'
+# Esperado: {json-file map[max-file:3 max-size:10m]}
+```
+
+### 12.6 Restaurar un backup
+
+> ⚠️ Restaurar **sustituye** las tablas por las del backup. Lo que haya ahora se pierde.
+
+**En el servidor** (si algo ha ido mal en producción):
+
+```bash
+ls -lh ~/backups                    # elegir el backup (o bajarlo del bucket, ver abajo)
+~/fitness-app/fitness-api/workout-service/ops/restore.sh ~/backups/workout_db_<fecha>.sql.gz
+# Pide escribir "si". Para el API, carga el backup y vuelve a arrancarlo.
+docker compose ps                   # esperar a que api esté healthy
+```
+
+Si el servidor se ha perdido entero, los backups están en el bucket: consola de Oracle →
+*Buckets* → `fitness-backups` → el fichero → *Download*. O, desde un servidor nuevo con rclone:
+`rclone copy oci:fitness-backups/workout_db_<fecha>.sql.gz ~/backups/`.
+
+**La prueba en el PC** (comprobar que un backup de verdad sirve, sin tocar producción):
+
+1. Bajar un backup al PC (PowerShell):
+   ```powershell
+   scp -i "$HOME\.ssh\fitness_oracle" dani@forja-gym.duckdns.org:backups/workout_db_<fecha>.sql.gz $HOME\Downloads\
+   ```
+2. Levantar el stack de producción en local (en `fitness-api/workout-service`, Git Bash; el
+   `.env` del PC necesita `API_TAG=local` y `WEB_TAG=local`):
+   ```bash
+   docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build --wait
+   ```
+3. Restaurar:
+   ```bash
+   COMPOSE_FILE="compose.prod.yaml;compose.build.yaml" ops/restore.sh ~/Downloads/workout_db_<fecha>.sql.gz
+   ```
+   `COMPOSE_FILE` hace lo mismo que los dos `-f`, pero para los `docker compose` de dentro del script.
+4. Abrir `http://localhost` e iniciar sesión con una cuenta de producción: tienen que aparecer
+   sus programas y sesiones.
+5. Al acabar, **borrar los datos de producción del PC**: el fichero de `Downloads` y la BD local
+   (`docker compose -f compose.prod.yaml -f compose.build.yaml down -v`). Son datos de otras
+   personas y no deben quedarse por ahí.
+
+**Qué se ha comprobado** (con un MySQL 8.4 de prueba): el ciclo backup → borrar datos →
+restaurar devuelve las filas (con tildes) y el historial de Flyway; con MySQL parado,
+`backup.sh` termina con error y no deja ningún fichero a medias; la retención borra los de más de
+7 días; `restore.sh` rechaza un fichero roto y cancela si no se escribe "si".
+
+### 12.7 Monitor de disponibilidad (UptimeRobot)
+
+1. Crear una cuenta gratuita en `uptimerobot.com`.
+2. *New monitor*:
+   - Tipo: **Keyword**. Busca un texto en la respuesta, así que avisa también si responde algo
+     raro (una página de error de Caddy, por ejemplo), no solo si no responde.
+   - URL: `https://forja-gym.duckdns.org/actuator/health`
+   - Keyword: `UP`, con la opción de alertar cuando **no** aparece.
+   - Intervalo: 5 minutos. Contacto de alerta: tu email.
+3. Probarlo de verdad, en el servidor:
+   ```bash
+   docker compose stop api    # la web sigue, pero el health devuelve un error 502
+   # ...esperar el email de "down" (5-10 minutos)...
+   docker compose start api   # ...y después el de "up"
+   ```
+
+Cuando salte un aviso, lo primero es mirar qué pasa:
+`docker compose ps` y `docker compose logs --tail 200 api`.
+
+---
+
+## 13. Problemas conocidos
 
 ### "Out of capacity for shape VM.Standard.A1.Flex"
 
@@ -753,7 +1005,7 @@ tiene (la de `sudo`).
 
 ---
 
-## 13. Chuleta de operación
+## 14. Chuleta de operación
 
 ```powershell
 # Entrar (PC)
@@ -777,6 +1029,10 @@ docker compose ps                          # estado de los 4 servicios
 docker compose logs -f --tail 100 api      # logs en directo (Ctrl+C para salir)
 docker compose restart caddy               # tras tocar el Caddyfile
 docker stats --no-stream                   # memoria y CPU por contenedor
+# Backups (§ 12)
+tail ~/backups/backup.log                  # resultado de los últimos backups
+ls -lh ~/backups                           # copias locales (7 días)
+rclone lsf oci:fitness-backups             # copias en el bucket
 # Consola de la BD, solo para mirar (§ 11.9)
 docker compose exec mysql sh -c 'mysql -u workout -p"$MYSQL_PASSWORD" workout_db'
 ```

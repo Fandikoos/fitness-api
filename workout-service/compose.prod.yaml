@@ -10,6 +10,17 @@
 # Nombre de proyecto propio: contenedores, red y volúmenes no chocan con los del compose de desarrollo.
 name: workout-prod
 
+# Límite de logs para todos los servicios (se aplica con "logging: *logs-limitados" en cada uno).
+# Por defecto Docker guarda los logs de cada contenedor SIN límite: con meses de logs de Spring
+# acabarían llenando el disco y tumbando todo. Así cada contenedor guarda como mucho 3 ficheros
+# de 10 MB: cuando el actual llega a 10 MB, Docker empieza otro y borra el más viejo.
+# Las claves que empiezan por "x-" las ignora Compose: solo sirven para definir el ancla (&).
+x-logging: &logs-limitados
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mysql:
     # Versión fijada (8.4 LTS) y no "latest": en producción la BD no puede cambiar de versión
@@ -38,6 +49,7 @@ services:
     mem_limit: 1g
     # Si el proceso muere o el servidor se reinicia, Docker lo vuelve a arrancar (salvo que lo pares tú).
     restart: unless-stopped
+    logging: *logs-limitados
 
   api:
     # Imagen publicada por la CI en GitHub Container Registry tras cada merge a main (job
@@ -59,6 +71,7 @@ services:
     # Límite de memoria del contenedor: MaxRAMPercentage=75 (Dockerfile) → heap máximo de ~576 MB.
     mem_limit: 768m
     restart: unless-stopped
+    logging: *logs-limitados
     depends_on:
       mysql:
         condition: service_healthy
@@ -69,6 +82,7 @@ services:
     # Sin "ports": como el API, solo se llega a través de Caddy (http://web:8080).
     mem_limit: 64m
     restart: unless-stopped
+    logging: *logs-limitados
 
   caddy:
     # Proxy inverso: la única puerta de entrada. Reparte /api/* al API y el resto al front,
@@ -89,6 +103,7 @@ services:
       - 'caddy-config:/config'
     mem_limit: 128m
     restart: unless-stopped
+    logging: *logs-limitados
     depends_on:
       api:
         condition: service_healthy
