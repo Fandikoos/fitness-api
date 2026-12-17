@@ -1,0 +1,90 @@
+name: Deploy
+
+# Despliega una versión del API en el servidor de producción y comprueba que responde.
+# Se lanza de dos formas:
+#   - Sola, desde ci.yml (job "deploy"), después de publicar la imagen de cada merge a main.
+#   - A mano, desde Actions → Deploy → Run workflow, con el tag que quieras: así se vuelve a una
+#     versión anterior (rollback). Ver docs/runbook-servidor.md § 13.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Tag de la imagen (sha-xxxxxxx)'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag a desplegar (sha-xxxxxxx). Para volver atrás, el de la versión anterior.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Environment "production": sus secretos (SSH_KEY, SSH_KNOWN_HOSTS) SOLO los puede leer un job
+    # que lo declare. Además, GitHub guarda el historial de qué se desplegó y cuándo
+    # (pestaña Environments del repo), y el enlace "url" aparece en cada despliegue.
+    environment:
+      name: production
+      url: https://forja-gym.duckdns.org
+    # Nunca dos despliegues a la vez desde este repo: el segundo espera a que acabe el primero.
+    # (Entre repos distintos lo controla deploy.sh en el servidor con un candado.)
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    env:
+      SSH_HOST: forja-gym.duckdns.org
+      SSH_USER: deploy
+      APP_URL: https://forja-gym.duckdns.org
+      # El input pasa por una variable de entorno y no directamente dentro de "run:": así un valor
+      # raro nunca se interpreta como parte del script (inyección en GitHub Actions).
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      # La clave privada del usuario "deploy" y la huella del servidor salen de los secretos.
+      # known_hosts con la huella REAL (no StrictHostKeyChecking=no): si alguien se hiciera pasar
+      # por el servidor, la conexión fallaría en vez de mandarle nada.
+      - name: Preparar SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # En el servidor, la clave de "deploy" solo puede ejecutar ops/deploy.sh: lo que se manda
+      # aquí ("api sha-xxxxxxx") le llega como argumentos y el script los valida.
+      # deploy.sh espera a que el contenedor esté healthy y, si no, vuelve solo al tag anterior.
+      - name: Desplegar
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" "api $TAG"
+
+      # Prueba de humo: lo que vería un usuario, a través de Caddy y HTTPS. Reintenta durante
+      # 2 minutos por si el contenedor tarda en atender. Si no responde "UP", el job falla.
+      - name: Prueba de humo
+        run: |
+          for i in $(seq 1 24); do
+            # La respuesta se guarda en una variable y se comprueba después (no "curl | grep -q":
+            # con pipefail, si grep acaba antes de leerlo todo, curl falla aunque la respuesta sea buena).
+            if body="$(curl -fsS --max-time 5 "$APP_URL/actuator/health")" && [[ "$body" == *'"status":"UP"'* ]]; then
+              echo "OK: $APP_URL/actuator/health responde UP"
+              exit 0
+            fi
+            echo "Intento $i: todavía no responde UP"
+            sleep 5
+          done
+          echo "ERROR: la app no responde UP tras 2 minutos"
+          exit 1
+
+      # Siempre (aunque falle algo): no dejar la clave en disco. El runner se destruye al acabar,
+      # pero es buena costumbre.
+      - name: Limpiar
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -83,8 +83,17 @@ jobs:
     concurrency:
       group: publish
       cancel-in-progress: false
+    # Lo que este job le pasa al siguiente (deploy): el tag exacto de la imagen publicada.
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
 
     steps:
+      # sha- + los 7 primeros caracteres del commit: el mismo tag que genera "type=sha" abajo.
+      # Se calcula aquí porque las expresiones ${{ }} no pueden recortar texto.
+      - name: Calcular el tag
+        id: tag
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -126,3 +135,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Despliega en el servidor la imagen recién publicada. La lógica está en deploy.yml (workflow
+  # reutilizable), que también se puede lanzar a mano para volver a una versión anterior.
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+    # Los secretos del environment "production" los lee el propio job de deploy.yml.
+    secrets: inherit
