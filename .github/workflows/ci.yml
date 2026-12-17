@@ -88,14 +88,16 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       # sha- + los 7 primeros caracteres del commit: el mismo tag que genera "type=sha" abajo.
+      # Va DESPUÉS del checkout: los run: de este workflow se ejecutan en workout-service/
+      # (defaults.run.working-directory), y esa carpeta no existe hasta descargar el código.
       # Se calcula aquí porque las expresiones ${{ }} no pueden recortar texto.
       - name: Calcular el tag
         id: tag
         run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout
-        uses: actions/checkout@v7
 
       # Inicia sesión en ghcr.io con el usuario que lanzó el workflow y el token automático.
       - name: Login en GHCR
