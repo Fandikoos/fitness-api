@@ -21,8 +21,9 @@ piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 
 10. [Comprobaciones](#10-comprobaciones)
 11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos)
 12. [Backups y monitorización](#12-backups-y-monitorización)
-13. [Problemas conocidos](#13-problemas-conocidos)
-14. [Chuleta de operación](#14-chuleta-de-operación)
+13. [Despliegue automático (CI/CD)](#13-despliegue-automático-cicd)
+14. [Problemas conocidos](#14-problemas-conocidos)
+15. [Chuleta de operación](#15-chuleta-de-operación)
 
 ---
 
@@ -56,7 +57,7 @@ día se gestiona la infraestructura con Terraform.
 - Al registrarse, el banco tiene que aprobar la verificación 3-D Secure de la tarjeta. Si la
   notificación no llega, es el banco el que bloquea el cargo: hay que llamarles.
 - La cuenta se pasó a **Pay As You Go** porque con la cuenta gratuita nunca había capacidad ARM
-  en Madrid (ver § 13). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
+  en Madrid (ver § 14). Lo Always Free sigue siendo gratis; solo se cobra lo que **no** lleve la
   etiqueta *Always Free-eligible*.
   - Al hacer el upgrade Oracle **retiene ~93 €** en la tarjeta como comprobación. No es un cobro
     y se libera sola en unos días.
@@ -106,7 +107,7 @@ NAT Gateway y las Security Lists. Todo gratis. La subred pública usa la
   en la misma línea).
 - Shielded instance (Secure Boot, etc.) desactivado; plugins del Cloud Agent por defecto.
 
-Como casi nunca hay capacidad, se creó con el **script de reintento** de § 13.
+Como casi nunca hay capacidad, se creó con el **script de reintento** de § 14.
 
 **IP reservada**: instancia → **Networking** → VNIC primaria → **IP administration** → ⋮ en la IP
 privada → **Edit** → *Reserved public IP* → crear `fitness-ip`. Si no deja pasar directamente de
@@ -510,6 +511,9 @@ docker compose logs caddy | grep -iE "certificate|obtain|error"
 
 ### 11.5 Actualizar la app con cambios nuevos
 
+> Desde la § 13 esto lo hace **GitHub solo** en cada merge a `main`. Queda aquí como
+> procedimiento manual (si GitHub no puede entrar, o para entender qué hace `deploy.sh`).
+
 Actualizar es **cambiar el tag** en el `.env` y descargar esa versión.
 
 1. **Buscar el tag.** En GitHub → *Actions*, el último run de `main` con `publish` en verde: el
@@ -894,7 +898,186 @@ Cuando salte un aviso, lo primero es mirar qué pasa:
 
 ---
 
-## 13. Problemas conocidos
+## 13. Despliegue automático (CI/CD)
+
+Hasta ahora, actualizar producción era entrar por SSH, cambiar el tag, `pull` y `up -d` (§ 11.5).
+Es fácil olvidarse, equivocarse de tag o desplegar algo sin comprobar que arranca. Desde esta
+sección, **al hacer merge en `main` GitHub despliega solo**:
+
+```
+PR → CI (tests) → merge → publish (imagen en GHCR) → deploy (servidor) → prueba de humo
+```
+
+Sin tocar el servidor. Eso es CI/CD completo.
+
+### 13.0 Las ideas antes de los comandos
+
+**Continuous Delivery y Continuous Deployment.** *Delivery*: cada merge deja una versión lista
+para desplegar (lo que daba GHCR). *Deployment*: además se despliega sola (esta sección).
+
+**Cómo entra GitHub en el servidor.** Por SSH, como tú, pero con **su propio usuario (`deploy`) y
+su propia clave**. Nunca con la tuya: si se filtrara, tendrían tu acceso completo. Y con una
+clave aparte, se puede revocar sin tocar la tuya.
+
+**Por qué `deploy` casi no puede hacer nada.** Lo habitual es meterlo en el grupo `docker`, pero
+eso **equivale a ser root** (con Docker se puede montar todo el disco en un contenedor). Aquí se
+hace más estricto, con dos candados:
+
+1. En su `authorized_keys`, la clave lleva `command="..."`: entre con ella quien entre, SSH
+   ejecuta **siempre ese comando** y nada más (no hay terminal). Lo que GitHub "manda"
+   (`api sha-1a2b3c4`) le llega al comando como texto, en `SSH_ORIGINAL_COMMAND`.
+2. Ese comando es `sudo -u dani .../ops/deploy.sh`, y `sudoers` solo le permite **ese** script,
+   como `dani`. El script valida los argumentos: solo `api` o `web` y un tag `sha-` + 7
+   caracteres hexadecimales.
+
+Resultado: si alguien robara la clave, lo único que podría hacer es desplegar una versión que
+**ya está publicada** en tu GHCR.
+
+**`known_hosts`: comprobar que el servidor es el tuyo.** La primera vez que haces SSH a un
+servidor, pregunta "¿confías en esta huella?". En un workflow no hay nadie para contestar, y la
+tentación es desactivar la pregunta (`StrictHostKeyChecking=no`). Eso permitiría que alguien se
+hiciera pasar por el servidor. Aquí la huella **real** va en un secreto (`SSH_KNOWN_HOSTS`), y se
+comprobó que coincide con la que ya conocía tu PC.
+
+**GitHub Environments.** Un *environment* (`production`) es un grupo de secretos que **solo**
+puede leer un job que lo declare (`environment: production`). Además, GitHub guarda el historial
+de despliegues (qué versión, cuándo) en la portada del repo → *Deployments*. Opcionalmente puede
+exigir tu aprobación antes de cada despliegue (*Required reviewers*).
+
+**Prueba de humo (*smoke test*).** Una comprobación mínima tras desplegar, desde fuera y a
+través de Caddy, como un usuario: ¿el API responde `UP`?, ¿el front sirve la app? Si no, el job
+sale en rojo y GitHub te manda un email.
+
+**Vuelta atrás automática.** `deploy.sh` espera a que el contenedor nuevo esté *healthy*. Si no
+lo consigue en 3 minutos, vuelve **solo** al tag anterior y termina con error: producción no se
+queda rota.
+
+**Rollback a mano.** Como cada versión tiene su tag, volver atrás es desplegar el tag anterior:
+*Actions* → *Deploy* → *Run workflow* → escribir el tag.
+
+**El problema de Flyway y el rollback.** Las migraciones se aplican al arrancar el API. Si la
+versión nueva **borra** una columna y se vuelve a la anterior, la anterior espera esa columna y no
+arranca (`ddl-auto=validate`). Por eso las migraciones se escriben **compatibles hacia atrás**
+(*expand and contract*): primero se añade lo nuevo; lo viejo se borra en un despliegue posterior,
+cuando ya nadie lo usa.
+
+**Las piezas:**
+
+| Dónde | Pieza | Qué hace |
+|---|---|---|
+| Servidor | Usuario `deploy` + `authorized_keys` con `command=` | Entrada de GitHub, limitada a un comando |
+| Servidor | `/etc/sudoers.d/deploy` | Le deja ejecutar solo `deploy.sh`, como `dani` |
+| Servidor | `workout-service/ops/deploy.sh` | Valida, cambia el tag, `pull`, `up --wait`, vuelta atrás si falla |
+| GitHub (cada repo) | Environment `production` | Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` |
+| GitHub (cada repo) | `.github/workflows/deploy.yml` | SSH al servidor + prueba de humo. También a mano (rollback). |
+| GitHub (cada repo) | Job `deploy` en `ci.yml` | Llama a `deploy.yml` tras `publish`, con el tag recién publicado |
+| PC | `~/.ssh/fitness_deploy` (+ `.pub`) | La clave de `deploy`. La privada solo está aquí y en los secretos de GitHub. |
+
+### 13.1 La clave y los secretos de GitHub
+
+En el PC (Git Bash). La clave no lleva contraseña porque la usa una máquina:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "github-actions-deploy" -f ~/.ssh/fitness_deploy
+ssh-keyscan -t ed25519 forja-gym.duckdns.org > ~/.ssh/fitness_known_hosts_ci   # huella del servidor
+ssh-keygen -lf ~/.ssh/fitness_known_hosts_ci         # huella recibida...
+ssh-keygen -F forja-gym.duckdns.org -l               # ...tiene que ser IGUAL a la que ya conocías
+```
+
+Environment y secretos en **los dos repos** (también se puede hacer en *Settings* →
+*Environments* → *New environment* → `production` → *Add environment secret*):
+
+```bash
+for r in fitness-api fitness-web; do
+  gh api -X PUT "repos/Fandikoos/$r/environments/production"
+  gh secret set SSH_KEY         --env production -R "Fandikoos/$r" < ~/.ssh/fitness_deploy
+  gh secret set SSH_KNOWN_HOSTS --env production -R "Fandikoos/$r" < ~/.ssh/fitness_known_hosts_ci
+done
+```
+
+`< fichero` le pasa el contenido a `gh` sin que se vea en pantalla. Una vez guardado, un secreto
+no se puede volver a leer desde GitHub, solo sustituir.
+
+### 13.2 El usuario `deploy` en el servidor
+
+> Como en § 6: mantener una sesión SSH abierta mientras se toca SSH y probar desde otra ventana.
+
+```bash
+# Usuario sin contraseña (no puede entrar con contraseña ni usar sudo por su cuenta)
+sudo adduser --disabled-password --gecos "" deploy
+
+# Su authorized_keys: la clave .pub, precedida de las restricciones (TODO EN UNA LÍNEA)
+sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+echo 'command="sudo -n -u dani /home/dani/fitness-app/fitness-api/workout-service/ops/deploy.sh $SSH_ORIGINAL_COMMAND",restrict <contenido de fitness_deploy.pub>' \
+  | sudo tee /home/deploy/.ssh/authorized_keys > /dev/null
+sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys
+sudo chmod 600 /home/deploy/.ssh/authorized_keys
+```
+
+- `command="..."`: lo único que se ejecuta al entrar con esa clave (§ 13.0).
+- `restrict`: sin terminal, sin reenvío de puertos, sin nada extra.
+- `sudo -n`: si `sudo` fuera a pedir contraseña, falla en vez de quedarse esperando.
+
+**Permiso de `sudo`**, solo para ese script y como `dani`. Se edita siempre con `visudo`, que
+comprueba la sintaxis antes de guardar (un `sudoers` roto puede dejarte sin `sudo`):
+
+```bash
+sudo visudo -f /etc/sudoers.d/deploy
+```
+
+Contenido (una línea):
+
+```
+deploy ALL=(dani) NOPASSWD: /home/dani/fitness-app/fitness-api/workout-service/ops/deploy.sh
+```
+
+Se lee: "el usuario `deploy`, en cualquier máquina (`ALL`), puede ejecutar como `dani`, sin
+contraseña, **solo** este fichero".
+
+**Dejar entrar a `deploy` por SSH** (en § 6 solo podía `dani`):
+
+```bash
+sudo sed -i 's/^AllowUsers dani$/AllowUsers dani deploy/' /etc/ssh/sshd_config.d/10-hardening.conf
+sudo sshd -t && sudo systemctl restart ssh
+sudo sshd -T | grep -i allowusers     # → allowusers dani deploy
+```
+
+**Comprobar desde el PC** (en otra ventana):
+
+```bash
+ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org "nada sha-1234567"
+# → ERROR: servicio no válido: 'nada' (api o web)      ← entra, y solo puede usar deploy.sh
+ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
+# → el mismo tipo de error, sin terminal: no hay forma de tener una consola con esta clave
+```
+
+### 13.3 Probarlo
+
+- **Despliegue normal**: cambiar algo visible del front, PR, merge. En *Actions*:
+  `build-and-test` → `publish` → `deploy / deploy`, con la prueba de humo en verde. Unos minutos
+  después el cambio está en producción sin haber entrado al servidor.
+- **Historial**: portada del repo → *Deployments* (o *Settings* → *Environments*).
+- **Rollback**: *Actions* → *Deploy* → *Run workflow* → tag anterior. El cambio desaparece.
+  Después, otra vez el tag nuevo.
+- **Lo que ve el servidor**: en `~/fitness-app/fitness-api/workout-service/.env` cambian
+  `API_TAG` / `WEB_TAG` solos (`grep TAG .env`).
+
+### 13.4 Si algo falla
+
+| Síntoma en *Actions* | Causa probable |
+|---|---|
+| `Host key verification failed` | `SSH_KNOWN_HOSTS` no coincide con el servidor (¿se recreó?). Repetir el `ssh-keyscan` y comprobar la huella. |
+| `Permission denied (publickey)` | La clave de `SSH_KEY` no está en `/home/deploy/.ssh/authorized_keys`, o falta `deploy` en `AllowUsers`. |
+| `sudo: a password is required` | Falta `/etc/sudoers.d/deploy`, o la ruta del script no coincide exactamente. |
+| `ERROR: ... no arranca. Volviendo a ...` | La versión nueva no llega a healthy. Producción sigue en la anterior. Mirar `docker compose logs --tail 200 api` en el servidor. |
+| Falla la prueba de humo pero el deploy fue bien | Mirar Caddy (`docker compose logs caddy`) y abrir la URL a mano. |
+
+**¿Y si el servidor está apagado al hacer merge?** El job `deploy` falla (no conecta) y llega el
+email de GitHub. Cuando vuelva a estar encendido, *Re-run failed jobs* en ese run de *Actions*.
+
+---
+
+## 14. Problemas conocidos
 
 ### "Out of capacity for shape VM.Standard.A1.Flex"
 
@@ -1005,7 +1188,7 @@ tiene (la de `sudo`).
 
 ---
 
-## 14. Chuleta de operación
+## 15. Chuleta de operación
 
 ```powershell
 # Entrar (PC)
@@ -1029,6 +1212,8 @@ docker compose ps                          # estado de los 4 servicios
 docker compose logs -f --tail 100 api      # logs en directo (Ctrl+C para salir)
 docker compose restart caddy               # tras tocar el Caddyfile
 docker stats --no-stream                   # memoria y CPU por contenedor
+# Despliegues: los hace GitHub en cada merge (§ 13). Rollback: Actions → Deploy → Run workflow
+grep TAG .env                              # versión desplegada de cada imagen
 # Backups (§ 12)
 tail ~/backups/backup.log                  # resultado de los últimos backups
 ls -lh ~/backups                           # copias locales (7 días)
