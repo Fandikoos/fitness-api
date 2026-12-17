@@ -1,8 +1,9 @@
-# Stack de PRODUCCIÓN completo (MySQL + API + front + proxy Caddy): casi el mismo que se usará en el servidor.
+# Stack de PRODUCCIÓN completo (MySQL + API + front + proxy Caddy): el que corre en el servidor.
 # Distinto de compose.yaml (desarrollo): datos persistentes, MySQL sin publicar, usuario de BD
 # propio, límites de memoria y reinicio automático. Ver docs/setup-prod.md § 7.
 #
-#   docker compose -f compose.prod.yaml up -d --build
+#   En el servidor:  docker compose pull && docker compose up -d   (COMPOSE_FILE=compose.prod.yaml en el .env)
+#   En tu PC:        docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build
 #
 # Las variables ${...} salen del .env (no versionado) que está junto a este fichero; plantilla en .env.example.
 
@@ -39,10 +40,11 @@ services:
     restart: unless-stopped
 
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: 'workout-service:prod'
+    # Imagen publicada por la CI en GitHub Container Registry tras cada merge a main (job
+    # "publish" de .github/workflows/ci.yml). El servidor solo la descarga, no la construye.
+    # API_TAG = versión a desplegar (p. ej. sha-1a2b3c4, el commit exacto). Para probar en el PC,
+    # compose.build.yaml vuelve a añadir el build: (las imágenes de GHCR son solo para ARM).
+    image: 'ghcr.io/fandikoos/fitness-api:${API_TAG:?Falta API_TAG en el .env}'
     environment:
       - 'SPRING_PROFILES_ACTIVE=prod'
       # "mysql" es el nombre del servicio: Compose crea un DNS interno con los nombres de los servicios.
@@ -62,12 +64,8 @@ services:
         condition: service_healthy
 
   web:
-    # Imagen del front (Nginx con la app Angular compilada), construida desde el repo fitness-web.
-    # Ruta relativa: los dos repos tienen que estar clonados uno al lado del otro
-    # (fitness-app/fitness-api y fitness-app/fitness-web), igual en tu PC que en el servidor.
-    build:
-      context: ../../fitness-web
-    image: 'fitness-web:prod'
+    # Imagen del front (Nginx con la app Angular compilada), publicada por la CI del repo fitness-web.
+    image: 'ghcr.io/fandikoos/fitness-web:${WEB_TAG:?Falta WEB_TAG en el .env}'
     # Sin "ports": como el API, solo se llega a través de Caddy (http://web:8080).
     mem_limit: 64m
     restart: unless-stopped

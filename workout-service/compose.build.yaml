@@ -1,0 +1,23 @@
+# Añadido a compose.prod.yaml para probar el stack de producción EN TU PC, construyendo las
+# imágenes en local en vez de descargarlas de GHCR. Hace falta porque las imágenes publicadas
+# son solo para ARM (el servidor de Oracle) y el PC es x86.
+#
+#   docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build
+#
+# Con dos "-f", Compose junta los dos ficheros y el segundo manda: aquí se añade el build: y se
+# cambia el nombre de la imagen por uno local, que nunca se sube a ningún sitio.
+# En el servidor NO se usa: allí solo se descargan las imágenes que publica la CI.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: 'workout-service:prod'
+
+  web:
+    # Ruta relativa: los dos repos tienen que estar clonados uno al lado del otro
+    # (fitness-app/fitness-api y fitness-app/fitness-web).
+    build:
+      context: ../../fitness-web
+    image: 'fitness-web:prod'
