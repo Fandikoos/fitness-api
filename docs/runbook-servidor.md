@@ -19,7 +19,7 @@ piezas del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 
 8. [Docker](#8-docker)
 9. [Dominio con DuckDNS](#9-dominio-con-duckdns)
 10. [Comprobaciones](#10-comprobaciones)
-11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano)
+11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos)
 12. [Problemas conocidos](#12-problemas-conocidos)
 13. [Chuleta de operación](#13-chuleta-de-operación)
 
@@ -544,6 +544,64 @@ cuántos da por semana, así que mejor el método de arriba.
 | La web carga pero las acciones fallan | `docker compose logs -f api` mientras se repite la acción en la web |
 | Todo parece colgado | `docker stats --no-stream`: memoria y CPU de cada contenedor |
 
+### 11.9 Consultar la base de datos de producción
+
+MySQL no publica ningún puerto (en `compose.prod.yaml` no tiene `ports`), así que nadie de
+fuera puede conectarse a él, tampoco desde el PC. Para ver los datos hay que pasar siempre por
+el SSH: primero se entra al servidor y desde ahí se llega a MySQL.
+
+> **Es producción.** Para mirar, usar solo `SELECT`. El usuario `workout` puede modificar y
+> borrar datos, y todavía no hay copias de seguridad.
+
+#### Opción 1: desde la terminal del servidor (rápida, sin instalar nada)
+
+```bash
+cd ~/fitness-app/fitness-api/workout-service
+docker compose exec mysql sh -c 'mysql -u workout -p"$MYSQL_PASSWORD" workout_db'
+```
+
+- `docker compose exec mysql` ejecuta un comando **dentro** del contenedor de MySQL, que ya está en marcha.
+- `mysql -u workout ... workout_db` abre el cliente de MySQL con el usuario de la app, sobre la base de datos `workout_db`.
+- `$MYSQL_PASSWORD` es una variable que ya existe dentro del contenedor (Compose se la pasa
+  desde el `.env`), así que no hace falta copiar la contraseña. Las comillas simples hacen que
+  la variable se lea dentro del contenedor y no en el servidor.
+
+Aparece el prompt `mysql>`. Consultas útiles:
+
+```sql
+SHOW TABLES;                        -- qué tablas hay
+DESCRIBE users;                     -- columnas de una tabla (nombre según SHOW TABLES)
+SELECT * FROM users LIMIT 10;       -- primeras 10 filas
+SELECT COUNT(*) FROM users;         -- cuántos registros hay
+SELECT version, description, success FROM flyway_schema_history;  -- migraciones aplicadas
+```
+
+`exit` para salir. Las contraseñas de los usuarios se ven como hashes (`$2a$10$...`), no en
+claro: es lo esperado.
+
+#### Opción 2: con una herramienta gráfica en el PC (DBeaver, IntelliJ…)
+
+Se usa un **túnel SSH**: el PC abre un puerto local, y todo lo que entra por él viaja cifrado
+por la conexión SSH hasta el servidor, y de ahí a MySQL.
+
+1. **En el servidor**, averiguar la IP interna del contenedor de MySQL (algo como `172.18.0.2`;
+   es de la red interna de Docker y solo se alcanza desde el propio servidor):
+   ```bash
+   docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' workout-prod-mysql-1
+   ```
+2. **En el PC**, abrir el túnel y dejar la terminal abierta mientras se usa:
+   ```powershell
+   ssh -i "$HOME\.ssh\fitness_oracle" -N -L 3307:172.18.0.2:3306 dani@forja-gym.duckdns.org
+   ```
+   - `-L 3307:172.18.0.2:3306`: "lo que llegue a mi puerto 3307, llévalo a 172.18.0.2:3306 a
+     través del servidor". Se usa 3307 para no chocar con el MySQL de desarrollo del PC.
+   - `-N`: solo el túnel, sin abrir una consola en el servidor.
+3. **En DBeaver o IntelliJ**, conectar a `localhost:3307`, usuario `workout`, base de datos
+   `workout_db` y la contraseña `WORKOUT_DB_PASSWORD` del gestor de contraseñas.
+
+Ctrl+C cierra el túnel. La IP del contenedor puede cambiar si se recrea (`down`/`up`, al
+actualizar): si deja de conectar, repetir el paso 1.
+
 ---
 
 ## 12. Problemas conocidos
@@ -681,6 +739,8 @@ docker compose ps                          # estado de los 4 servicios
 docker compose logs -f --tail 100 api      # logs en directo (Ctrl+C para salir)
 docker compose restart caddy               # tras tocar el Caddyfile
 docker stats --no-stream                   # memoria y CPU por contenedor
+# Consola de la BD, solo para mirar (§ 11.9)
+docker compose exec mysql sh -c 'mysql -u workout -p"$MYSQL_PASSWORD" workout_db'
 ```
 
 Costes: revisar de vez en cuando **Billing → Cost Analysis** en la consola (debe estar en 0 €).
