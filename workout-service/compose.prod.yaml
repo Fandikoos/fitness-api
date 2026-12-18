@@ -64,6 +64,8 @@ services:
       - 'SPRING_DATASOURCE_USERNAME=workout'
       - 'SPRING_DATASOURCE_PASSWORD=${WORKOUT_DB_PASSWORD:?Falta WORKOUT_DB_PASSWORD en el .env}'
       - 'JWT_SECRET=${JWT_SECRET:?Falta JWT_SECRET en el .env}'
+      # Código que hay que dar a quien quiera registrarse (docs/spring-security.md § 12).
+      - 'INVITE_CODE=${INVITE_CODE:?Falta INVITE_CODE en el .env}'
       # Con el proxy (front y API en el mismo dominio) CORS no hará falta, pero la propiedad es obligatoria.
       - 'CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:4200}'
     # Sin "ports": el API ya no se publica. Solo le llega lo que reenvía Caddy por la red interna

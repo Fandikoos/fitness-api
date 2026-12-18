@@ -12,6 +12,7 @@ import com.fitness.workout.security.JwtTokenProvider;
 import com.fitness.workout.security.SecurityUser;
 import com.fitness.workout.service.AuthService;
 import com.fitness.workout.util.EmailUtils;
+import com.fitness.workout.validation.InviteCodeValidator;
 import com.fitness.workout.validation.UserValidator;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,6 +36,7 @@ public class AuthServiceImpl implements AuthService {
     private final UserRepository userRepository;
     private final UserMapper userMapper;
     private final UserValidator userValidator;
+    private final InviteCodeValidator inviteCodeValidator;
     // El bean definido en SecurityConfig (DelegatingPasswordEncoder). Es el mismo que usa
     // Spring Security para comprobar el login, así encode() y matches() siempre coinciden.
     private final PasswordEncoder passwordEncoder;
@@ -44,6 +46,10 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public UserResponse register(RegisterRequest request) {
+        // Lo primero: sin código válido no se mira nada más. Si fuera después, un 409 "email ya
+        // registrado" le diría a cualquiera qué emails tienen cuenta.
+        inviteCodeValidator.validate(request.inviteCode());
+
         // Se normaliza una sola vez y se usa el mismo valor para validar y para guardar.
         String email = EmailUtils.normalize(request.email());
         userValidator.validateForRegister(email);

@@ -261,7 +261,9 @@ peticiones "tipo API" (según `Accept`, `X-Requested-With` o si llevan token). C
 | Sin el rol necesario, regla **por método** (`@PreAuthorize`) | **403** | `GlobalExceptionHandler` (se lanza **dentro** del controller, § 11) |
 | Login con credenciales malas | **401** | `GlobalExceptionHandler` (se lanza **dentro** de un controller) |
 | Registro / login con datos inválidos | **400** | `GlobalExceptionHandler` |
+| Registro con código de invitación incorrecto | **403** | `GlobalExceptionHandler` (`InvalidInviteCodeException`, § 12) |
 | Registro con email existente | **409** | `GlobalExceptionHandler` |
+| Más de 10 intentos por minuto en `/auth/**` desde la misma IP | **429** | `AuthRateLimitFilter` (un filtro, § 12) |
 
 > Hoy todas las reglas de rol del proyecto son `@PreAuthorize`, así que el 403 real lo escribe el
 > `GlobalExceptionHandler`. `JsonAccessDeniedHandler` se queda como red para cualquier regla por URL futura;
@@ -271,14 +273,16 @@ peticiones "tipo API" (según `Accept`, `X-Requested-With` o si llevan token). C
 
 ## 5. Flujo del registro
 
-`POST /api/workout-service/auth/register` con `{"email", "password", "displayName"}`
+`POST /api/workout-service/auth/register` con `{"email", "password", "displayName", "inviteCode"}`
 
 ```
-Cadena de filtros → ruta en PUBLIC_PATHS → permitAll() → pasa sin token
+Cadena de filtros → AuthRateLimitFilter (¿quedan intentos para esta IP?)   ✗ → 429
+                  → ruta en PUBLIC_PATHS → permitAll() → pasa sin token
   ▼
 AuthController         @Valid: @Email, @NotBlank, @Size(max=255), password @Size(min=8, max=72)   ✗ → 400
   ▼
 AuthServiceImpl.register()
+  │ 0. inviteCodeValidator.validate(request.inviteCode())   ✗ → InvalidInviteCodeException → 403
   │ 1. email = EmailUtils.normalize(request.email())        "Dani@A.com" → "dani@a.com"
   │ 2. userValidator.validateForRegister(email)             ✗ → ConflictException → 409
   │ 3. user = userMapper.toEntity(request)                  solo copia displayName
@@ -303,6 +307,8 @@ AuthServiceImpl.register()
   **El check da el mensaje claro; la constraint es la garantía real.**
 - **Se loguea el id, no el email**: sin datos personales en los logs.
 - ⚠️ El registro **sí** revela si un email existe (409), a diferencia del login. Es un compromiso habitual por usabilidad.
+  Lo mitiga el código de invitación (§ 12): se comprueba **antes** que el email, así que solo quien
+  tiene el código puede llegar a ver un 409.
 
 ---
 
@@ -577,7 +583,144 @@ hasta que caduque.
 
 ---
 
-## 12. Qué viene después
+## 12. Proteger el registro y el login frente a abusos
+
+### El problema
+
+En cuanto el API está en Internet, los bots lo encuentran: escanean todas las IPs continuamente.
+Contra `/auth/**` hay dos ataques típicos:
+
+1. **Registro masivo**: crear miles de cuentas basura que llenan la base de datos.
+2. **Fuerza bruta contra el login**: probar miles de contraseñas contra `/auth/login` hasta acertar
+   la de alguien.
+
+BCrypt hace lento **cada** intento (§ 6), pero no impide que se intente un millón de veces, y cada
+intento gasta CPU del servidor. Para una app que solo usan amigos, la defensa más simple combina dos piezas:
+
+| Pieza | Frena | Dónde |
+|---|---|---|
+| **Código de invitación** | El registro masivo: sin el código nadie crea cuenta | `InviteCodeValidator` (servicio) |
+| **Límite de intentos por IP** | La fuerza bruta, y el gasto de CPU de cualquier abuso de `/auth/**` | `AuthRateLimitFilter` (cadena de filtros) |
+
+Es lo que OWASP llama **API4 – Unrestricted Resource Consumption**: no limitar cuánto puede pedir un cliente.
+
+### Código de invitación
+
+- El registro exige `inviteCode`. Se compara con `app.auth.invite-code`, que en producción viene de
+  la variable de entorno `INVITE_CODE` (en dev vale `gym-dev`, fijo en `application-dev.properties`).
+- Si no coincide → `InvalidInviteCodeException` → **403** "Código de invitación no válido".
+  403 y no 401: no hay credenciales de usuario que corregir; el servidor se niega a crear la cuenta.
+- **Va lo primero en `register()`**, antes de mirar si el email existe. Si fuera después, cualquiera
+  sin código podría usar el 409 para averiguar qué emails tienen cuenta.
+- **Comparación en tiempo constante** con `MessageDigest.isEqual`. `equals()` termina en el primer
+  carácter distinto: midiendo cuánto tarda la respuesta, en teoría se puede adivinar el código carácter
+  a carácter. Con el límite de intentos este ataque es casi imposible, pero es buena costumbre con secretos.
+- Para cambiar el código: editar `INVITE_CODE` en el `.env` del servidor y recrear el contenedor del API
+  (`docker compose up -d api`). Las cuentas ya creadas no se ven afectadas.
+
+### Rate limiting con token bucket (Bucket4j)
+
+**Rate limiting** = contar las peticiones de cada cliente en un periodo y rechazar las que se pasen.
+La respuesta estándar es **429 Too Many Requests** con la cabecera `Retry-After: <segundos>`.
+
+Bucket4j usa el algoritmo **token bucket** (cubo de fichas):
+
+```
+Cubo de 10 fichas, se rellena a 10 por minuto (una cada 6 s)
+
+  petición → ¿queda ficha? ── sí → gasta una y pasa
+                           └─ no → 429, Retry-After = segundos hasta la siguiente ficha
+```
+
+- Permite **ráfagas pequeñas** (equivocarse dos veces seguidas no castiga) pero corta los ataques
+  sostenidos: como mucho 10 intentos por minuto y IP, en vez de cientos por segundo.
+- `refillGreedy` devuelve las fichas **poco a poco** (una cada 6 s), no las 10 de golpe al final del
+  minuto. Por eso el `Retry-After` suele ser de unos pocos segundos.
+- Un cubo por IP y para todo `/auth/**`: login y registro comparten contador. El registro del front
+  gasta 2 fichas (registro + login automático).
+- Configurable en `application.properties`: `app.auth.rate-limit.capacity` y `app.auth.rate-limit.refill-period`.
+
+**Dónde viven los cubos.** En memoria, en una caché de **Caffeine** (`AuthRateLimiter`). Vale porque
+solo hay **una instancia** del API; con varias, cada una tendría su propio contador y habría que
+compartirlo (Redis…). Dos detalles para que la memoria no crezca sin límite:
+
+- `expireAfterAccess(refillPeriod)`: un cubo que lleva un minuto sin usarse ya se ha rellenado entero,
+  es igual que uno nuevo, así que se puede borrar sin cambiar nada. Un `ConcurrentHashMap` normal guardaría
+  para siempre cada IP que haya llamado alguna vez.
+- `maximumSize(100_000)`: si alguien rota miles de IPs, Caffeine descarta las menos usadas.
+
+Al reiniciar el API los contadores empiezan de cero. Para este uso da igual.
+
+### Por qué un filtro y dónde va
+
+El límite se comprueba en `AuthRateLimitFilter` (un `OncePerRequestFilter`), dentro de la
+`SecurityFilterChain`, justo después de CORS y antes de `BearerTokenAuthenticationFilter`:
+
+```
+CorsFilter → AuthRateLimitFilter → BearerTokenAuthenticationFilter → ... → AuthController
+                     │
+                     └─ sin fichas: escribe el 429 y NO llama a filterChain.doFilter()
+                        (la petición nunca llega al controller ni a BCrypt)
+```
+
+- **Antes del controller**: un ataque se corta sin gastar CPU en BCrypt ni consultar la BD.
+- `shouldNotFilter()` lo limita a `/auth/**` (y deja pasar el preflight `OPTIONS`): el resto del API
+  no tiene límite.
+- El 429 lo escribe `SecurityErrorResponseWriter`, como el 401 de § 4: en un filtro no hay
+  `GlobalExceptionHandler`, así que el `ErrorResponse` se escribe a mano.
+- **No es un `@Component`**: Spring Boot registra cualquier bean `Filter` también como filtro del
+  servlet, **fuera** de la cadena de seguridad, y se ejecutaría dos veces. Por eso `SecurityConfig`
+  lo crea con `new` y lo añade con `addFilterBefore`.
+
+### La IP real detrás de Caddy
+
+Todas las peticiones llegan a Spring **desde Caddy**, así que sin más `request.getRemoteAddr()` sería
+siempre la IP de Caddy: un solo cubo para todo el mundo, y un atacante bloquearía a todos los usuarios.
+
+La IP del cliente viaja en la cabecera `X-Forwarded-For`, que añade Caddy. Con
+`server.forward-headers-strategy=native` (ya puesto en `application-prod.properties` por CORS, ver
+`setup-prod.md` § 8), Tomcat la lee y `getRemoteAddr()` pasa a devolver la IP real.
+
+**Por qué fiarse de esa cabecera es seguro aquí.** Cualquiera puede enviar un `X-Forwarded-For`
+inventado para hacerse pasar por otra IP en cada intento. No sirve de nada porque:
+
+1. **El API no es accesible directamente**: no tiene `ports` en `compose.prod.yaml`; solo le llega lo
+   que reenvía Caddy por la red interna de Docker.
+2. **Caddy no se fía del `X-Forwarded-For` que le llega de Internet**: por defecto lo descarta y pone
+   la IP real de quien se conecta.
+3. **Tomcat (`native`) solo acepta la cabecera si viene de una IP interna** (la red de Docker).
+
+Si algún día el API se publicara sin Caddy, esta cabecera se podría falsificar y el límite no valdría.
+
+> `native` vs `framework`: las dos leen `X-Forwarded-*`. `framework` lo hace un filtro de Spring que
+> se fía de la cabecera venga de donde venga; `native` lo hace Tomcat y solo si viene de un proxy
+> interno, que es más seguro. Por eso nos quedamos con `native`.
+
+### Cómo comprobarlo
+
+En local (dev, código `gym-dev`):
+
+```bash
+# Registro con código incorrecto → 403
+curl -i -X POST localhost:8080/api/workout-service/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"a@a.com","password":"12345678","displayName":"A","inviteCode":"malo"}'
+
+# 11 logins seguidos con contraseña mala → los 10 primeros 401, el 11.º 429 con Retry-After
+for i in $(seq 11); do
+  curl -s -o /dev/null -w "%{http_code} %header{retry-after}\n" -X POST \
+    localhost:8080/api/workout-service/auth/login -H 'Content-Type: application/json' \
+    -d '{"email":"a@a.com","password":"mala1234"}'
+done
+```
+
+En producción, para comprobar que se usa la IP real y no la de Caddy: agota el límite desde la wifi y
+prueba desde los datos del móvil (otra IP). Desde el móvil el login tiene que seguir funcionando.
+
+Tests: `SecurityIntegrationTest` (403, 429, IPs independientes), `AuthRateLimiterTest` e `InviteCodeValidatorTest`.
+
+---
+
+## 13. Qué viene después
 
 - **Login y registro en Angular**: dónde guardar el token ([`jwt.md` § 12](jwt.md#12-limitaciones-y-siguientes-pasos)).
 
@@ -588,3 +731,6 @@ hasta que caduque.
 - *Authorization → Handling Security Exceptions* (`ExceptionTranslationFilter`, entry point, access denied)
 - *Authorization → Method Security* (`@EnableMethodSecurity`, `@PreAuthorize`)
 - *Testing → Servlet* (`jwt()`, `@WithMockUser`)
+- Bucket4j → *Basic usage* y el concepto de *bandwidth* (capacidad + recarga)
+- Spring Boot → *Running Behind a Front-end Proxy Server* (`server.forward-headers-strategy`)
+- OWASP API Security Top 10 → *API4: Unrestricted Resource Consumption*

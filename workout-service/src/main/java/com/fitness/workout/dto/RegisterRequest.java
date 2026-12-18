@@ -27,6 +27,12 @@ public record RegisterRequest(
 
         @NotBlank(message = "El nombre visible es obligatorio")
         @Size(max = 255, message = "El nombre visible no puede superar los 255 caracteres")
-        String displayName
+        String displayName,
+
+        // Lo comprueba InviteCodeValidator (403 si no coincide). max = 255: nadie necesita más y
+        // evita procesar cuerpos enormes.
+        @NotBlank(message = "El código de invitación es obligatorio")
+        @Size(max = 255, message = "El código de invitación no puede superar los 255 caracteres")
+        String inviteCode
 ) {
 }

@@ -1,7 +1,11 @@
 package com.fitness.workout.config;
 
+import com.fitness.workout.security.AuthRateLimitFilter;
+import com.fitness.workout.security.AuthRateLimiter;
 import com.fitness.workout.security.JsonAccessDeniedHandler;
 import com.fitness.workout.security.JsonAuthenticationEntryPoint;
+import com.fitness.workout.security.SecurityErrorResponseWriter;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -16,6 +20,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
@@ -32,6 +37,8 @@ import org.springframework.security.web.SecurityFilterChain;
 // Activa @PreAuthorize. Reparto: esta cadena solo decide público vs autenticado; las reglas de ROL
 // van en cada endpoint, pegadas al código que protegen (docs/spring-security.md § 11).
 @EnableMethodSecurity
+// AuthProperties (app.auth.*): código de invitación y límite de intentos en /auth/**.
+@EnableConfigurationProperties(AuthProperties.class)
 public class SecurityConfig {
 
     private static final String[] PUBLIC_PATHS = {
@@ -48,10 +55,17 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    JsonAuthenticationEntryPoint authenticationEntryPoint,
-                                                   JsonAccessDeniedHandler accessDeniedHandler) throws Exception {
+                                                   JsonAccessDeniedHandler accessDeniedHandler,
+                                                   AuthRateLimiter authRateLimiter,
+                                                   SecurityErrorResponseWriter errorWriter) throws Exception {
         return http
                 // CorsFilter al principio: el preflight OPTIONS llega sin token y no debe recibir un 401.
                 .cors(Customizer.withDefaults())
+
+                // Límite de intentos por IP en /auth/** (429). Antes que la validación del JWT y que el
+                // controller: un ataque se corta sin gastar CPU en BCrypt. Ver docs/spring-security.md § 12.
+                .addFilterBefore(new AuthRateLimitFilter(authRateLimiter, errorWriter),
+                        BearerTokenAuthenticationFilter.class)
 
                 // CSRF solo explota credenciales que el navegador adjunta solo (cookies o HTTP Basic).
                 // Aquí no hay ninguna: STATELESS y el JWT va en "Authorization: Bearer", que solo pone

@@ -40,7 +40,9 @@ public class AuthController {
     @Operation(summary = "Registrar un nuevo usuario")
     @ApiResponse(responseCode = "201", description = "Usuario registrado correctamente")
     @ApiResponse(responseCode = "400", description = "Datos de entrada inválidos")
+    @ApiResponse(responseCode = "403", description = "Código de invitación no válido")
     @ApiResponse(responseCode = "409", description = "El email ya está registrado")
+    @ApiResponse(responseCode = "429", description = "Demasiados intentos desde esta IP (cabecera Retry-After)")
     // @SecurityRequirements vacío anula el requisito global de OpenApiConfig: Swagger UI
     // muestra este endpoint sin candado, coherente con permitAll() en SecurityConfig.
     @SecurityRequirements
@@ -56,6 +58,7 @@ public class AuthController {
     @ApiResponse(responseCode = "200", description = "Credenciales correctas, token emitido")
     @ApiResponse(responseCode = "400", description = "Falta el email o la contraseña")
     @ApiResponse(responseCode = "401", description = "Email o contraseña incorrectos")
+    @ApiResponse(responseCode = "429", description = "Demasiados intentos desde esta IP (cabecera Retry-After)")
     @SecurityRequirements
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {

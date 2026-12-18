@@ -566,6 +566,7 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 | `MYSQL_ROOT_PASSWORD` | Contraseña de root de MySQL (la app no la usa) |
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout` (la que usa la app) |
 | `JWT_SECRET` | Firma de los tokens (`openssl rand -base64 32`) |
+| `INVITE_CODE` | Código que exige el registro (`openssl rand -base64 12`; ver `spring-security.md` § 12) |
 | `CORS_ORIGIN` | Opcional (por defecto `http://localhost:4200`) |
 
 ### Cómo usarlo

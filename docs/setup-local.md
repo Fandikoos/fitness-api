@@ -151,6 +151,7 @@ application-prod.properties         <- si perfil activo = prod
 | Credenciales BD | `${DB_USERNAME}` / `${DB_PASSWORD}` | `${SPRING_DATASOURCE_USERNAME}` / `${SPRING_DATASOURCE_PASSWORD}` |
 | Secreto JWT | `${JWT_SECRET}` | `${JWT_SECRET}` |
 | CORS origin | `http://localhost:4200` (fijo) | `${CORS_ORIGIN}` (variable de entorno) |
+| Código de invitación del registro | `gym-dev` (fijo) | `${INVITE_CODE}` (variable de entorno) |
 | Logs SQL de Hibernate | Activados | Desactivados |
 | Estadísticas de queries | Activadas | Desactivadas |
 

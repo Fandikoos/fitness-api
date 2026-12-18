@@ -24,6 +24,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -31,9 +32,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -71,6 +74,20 @@ class SecurityIntegrationTest {
     private static final String PROGRAMS_URL = ApiConfig.API_BASE_URL + "programs";
     private static final String REGISTER_URL = ApiConfig.API_BASE_URL + "auth/register";
     private static final String LOGIN_URL = ApiConfig.API_BASE_URL + "auth/login";
+    // El de application-dev.properties (los tests corren con el perfil por defecto, dev).
+    private static final String INVITE_CODE = "gym-dev";
+
+    // /auth/** tiene un límite de 10 intentos por IP y minuto, y el contexto de Spring (con sus
+    // cubos) se comparte entre tests. Si todos usaran la IP de MockMvc (127.0.0.1), los últimos
+    // recibirían 429 según el orden de ejecución. JUnit crea una instancia por test, así que cada
+    // test tiene su propia IP y su propio cubo.
+    private static final AtomicInteger IP_SEQUENCE = new AtomicInteger();
+    private final String clientIp = nextClientIp();
+
+    private static String nextClientIp() {
+        int n = IP_SEQUENCE.getAndIncrement();
+        return "10.0.%d.%d".formatted(n / 256, n % 256);
+    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -238,6 +255,81 @@ class SecurityIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void should_return403AndNotSaveUser_when_inviteCodeIsWrong() throws Exception {
+        register("dani@a.com", "12345678", "codigo-falso")
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.message").value("Código de invitación no válido"));
+
+        assertThat(userRepository.findByEmail("dani@a.com")).isEmpty();
+    }
+
+    @Test
+    void should_return403NotConflict_when_inviteCodeIsWrongAndEmailExists() throws Exception {
+        register("dani@a.com", "12345678").andExpect(status().isCreated());
+
+        // Sin código válido no se revela que el email ya tiene cuenta (sería un 409).
+        register("dani@a.com", "12345678", "codigo-falso")
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void should_return400_when_inviteCodeIsMissing() throws Exception {
+        mockMvc.perform(post(REGISTER_URL)
+                        .with(fromIp(clientIp))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email": "dani@a.com", "password": "12345678", "displayName": "Dani"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value(containsString("inviteCode")));
+    }
+
+    // =========================================================================
+    // Límite de intentos en /auth/** (429)
+    // =========================================================================
+
+    @Test
+    void should_return429WithRetryAfter_when_loginAttemptsExceedLimit() throws Exception {
+        // Los 10 primeros intentos (capacity) llegan al login y fallan por credenciales.
+        for (int i = 0; i < 10; i++) {
+            login("nadie@a.com", "incorrecta").andExpect(status().isUnauthorized());
+        }
+
+        // El 11.º lo corta el filtro antes del controller: ni siquiera se comprueba la contraseña.
+        login("nadie@a.com", "incorrecta")
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, matchesPattern("[1-9]\\d*")))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(429))
+                .andExpect(jsonPath("$.error").value("Too Many Requests"))
+                .andExpect(jsonPath("$.message").value(startsWith("Demasiados intentos")))
+                .andExpect(jsonPath("$.path").value(LOGIN_URL));
+    }
+
+    @Test
+    void should_notLimitOtherIps_when_oneIpExceedsLimit() throws Exception {
+        for (int i = 0; i < 11; i++) {
+            login("nadie@a.com", "incorrecta");
+        }
+
+        // Otra IP (otro cliente) sigue teniendo sus 10 intentos.
+        login("nadie@a.com", "incorrecta", "192.0.2.50")
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void should_notLimitProtectedEndpoints_when_authLimitIsExhausted() throws Exception {
+        for (int i = 0; i < 11; i++) {
+            login("nadie@a.com", "incorrecta");
+        }
+
+        // El límite solo cubre /auth/**: el resto del API sigue funcionando para esa IP.
+        mockMvc.perform(get(PROGRAMS_URL).with(fromIp(clientIp)).with(jwt().jwt(j -> j.subject("1"))))
+                .andExpect(status().isOk());
+    }
+
     // =========================================================================
     // Login (JWT)
     // =========================================================================
@@ -335,21 +427,39 @@ class SecurityIntegrationTest {
 
     // JSON escrito a mano para que el test muestre exactamente lo que envía un cliente.
     private ResultActions register(String email, String password) throws Exception {
+        return register(email, password, INVITE_CODE);
+    }
+
+    private ResultActions register(String email, String password, String inviteCode) throws Exception {
         String body = """
-                {"email": "%s", "password": "%s", "displayName": "Dani"}
-                """.formatted(email, password);
+                {"email": "%s", "password": "%s", "displayName": "Dani", "inviteCode": "%s"}
+                """.formatted(email, password, inviteCode);
         return mockMvc.perform(post(REGISTER_URL)
+                .with(fromIp(clientIp))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
     }
 
     private ResultActions login(String email, String password) throws Exception {
+        return login(email, password, clientIp);
+    }
+
+    private ResultActions login(String email, String password, String ip) throws Exception {
         String body = """
                 {"email": "%s", "password": "%s"}
                 """.formatted(email, password);
         return mockMvc.perform(post(LOGIN_URL)
+                .with(fromIp(ip))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    // Simula la IP del cliente. En producción es la que Tomcat saca de X-Forwarded-For (vía Caddy).
+    private static RequestPostProcessor fromIp(String ip) {
+        return request -> {
+            request.setRemoteAddr(ip);
+            return request;
+        };
     }
 
     // Registra un usuario, hace login y devuelve el accessToken, como haría el front.
