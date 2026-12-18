@@ -25,7 +25,7 @@ public interface ExerciseTemplateService {
 
     ExerciseTemplateResponse update(Long id, ExerciseTemplateRequest request);
 
-    PageResponse<ExerciseTemplateResponse> findByMuscleGroup(MuscleGroup muscleGroup, Pageable pageable);
+    PageResponse<ExerciseTemplateResponse> findByNameAndMuscleGroup(String name, MuscleGroup muscleGroup, Pageable pageable);
 
     void delete(Long id);
 }

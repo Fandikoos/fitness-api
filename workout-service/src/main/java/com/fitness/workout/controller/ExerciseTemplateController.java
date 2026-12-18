@@ -5,8 +5,10 @@ import com.fitness.workout.dto.ExerciseTemplateRequest;
 import com.fitness.workout.dto.ExerciseTemplateResponse;
 import com.fitness.workout.dto.PageResponse;
 import com.fitness.workout.enums.MuscleGroup;
+import com.fitness.workout.repository.ExerciseTemplateSpecification;
 import com.fitness.workout.service.ExerciseTemplateService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -67,12 +69,33 @@ public class ExerciseTemplateController {
         return ResponseEntity.ok(exerciseTemplateService.findAll());
     }
 
-    @Operation(summary = "Listar ejercicios por grupo muscular (paginado)")
+    @Operation(summary = "Buscar ejercicios por nombre y/o grupo muscular (paginado)",
+            description = "Ambos filtros son opcionales y se combinan con AND; sin filtros devuelve todo el catálogo paginado. "
+                    + "`name` busca por fragmento (sin distinguir mayúsculas ni acentos) y se ignora si tiene menos de "
+                    + ExerciseTemplateSpecification.MIN_NAME_LENGTH + " caracteres tras recortar espacios. "
+                    + "`muscleGroup` no distingue mayúsculas (`chest` = `CHEST`).")
+    @ApiResponse(responseCode = "200", description = "Página de ejercicios que cumplen los filtros")
+    @ApiResponse(responseCode = "400", description = "Grupo muscular no válido")
+    @GetMapping("/search")
+    public ResponseEntity<PageResponse<ExerciseTemplateResponse>> findByNameAndMuscleGroup(
+            @PageableDefault(sort = "name") Pageable pageable,
+            @Parameter(description = "Fragmento del nombre, ej. `press`") @RequestParam(required = false) String name,
+            @Parameter(description = "Grupo muscular, ej. `CHEST`") @RequestParam(required = false) MuscleGroup muscleGroup) {
+        return ResponseEntity.ok(exerciseTemplateService.findByNameAndMuscleGroup(name, muscleGroup, pageable));
+    }
+
+    // Ruta antigua: la sigue usando el front desplegado. Front y back se despliegan por separado,
+    // así que se mantiene hasta que el front use /search en producción (expand and contract).
+    // TODO: borrar cuando fitness-web migre a /search.
+    @Deprecated
+    @Operation(summary = "Listar ejercicios por grupo muscular (paginado)", deprecated = true,
+            description = "Obsoleto: usar `GET /exercise-templates/search?muscleGroup=`.")
     @ApiResponse(responseCode = "200", description = "Página de ejercicios del grupo muscular indicado")
+    @ApiResponse(responseCode = "400", description = "Grupo muscular no válido")
     @GetMapping("/muscle-group/{muscleGroup}")
     public ResponseEntity<PageResponse<ExerciseTemplateResponse>> findByMuscleGroup(
             @PageableDefault(sort = "name") Pageable pageable, @PathVariable MuscleGroup muscleGroup) {
-        return ResponseEntity.ok(exerciseTemplateService.findByMuscleGroup(muscleGroup, pageable));
+        return ResponseEntity.ok(exerciseTemplateService.findByNameAndMuscleGroup(null, muscleGroup, pageable));
     }
 
     @Operation(summary = "Actualizar un ejercicio del catálogo")

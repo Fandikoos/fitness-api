@@ -5,16 +5,17 @@ import com.fitness.workout.dto.ExerciseTemplateResponse;
 import com.fitness.workout.dto.PageResponse;
 import com.fitness.workout.entity.ExerciseTemplateEntity;
 import com.fitness.workout.enums.MuscleGroup;
-import com.fitness.workout.exception.BusinessValidationException;
 import com.fitness.workout.exception.EntityNotFoundException;
 import com.fitness.workout.mapper.ExerciseTemplateMapper;
 import com.fitness.workout.repository.ExerciseTemplateRepository;
+import com.fitness.workout.repository.ExerciseTemplateSpecification;
 import com.fitness.workout.service.ExerciseTemplateService;
 import com.fitness.workout.util.ListUtils;
 import com.fitness.workout.validation.ExerciseTemplateValidator;
 import lombok.AllArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -76,12 +77,12 @@ public class ExerciseTemplateServiceImpl implements ExerciseTemplateService {
     }
 
     @Override
-    public PageResponse<ExerciseTemplateResponse> findByMuscleGroup(MuscleGroup muscleGroup, Pageable pageable) {
-        if (!MuscleGroup.isValid(muscleGroup)) {
-            throw new BusinessValidationException("Grupo muscular no válido");
-        }
+    @Transactional(readOnly = true)
+    public PageResponse<ExerciseTemplateResponse> findByNameAndMuscleGroup(String name, MuscleGroup muscleGroup, Pageable pageable) {
+        Specification<ExerciseTemplateEntity> specification = ExerciseTemplateSpecification.byName(name)
+                .and(ExerciseTemplateSpecification.byMuscleGroup(muscleGroup));
 
-        Page<ExerciseTemplateEntity> exerciseTemplateEntities = exerciseTemplateRepository.findByMuscleGroup(muscleGroup, pageable);
+        Page<ExerciseTemplateEntity> exerciseTemplateEntities = exerciseTemplateRepository.findAll(specification, pageable);
 
         if (ListUtils.isNullOrEmpty(exerciseTemplateEntities.getContent())) {
             return new PageResponse<>(List.of(), 0, 0, 0, 0, true, true);
