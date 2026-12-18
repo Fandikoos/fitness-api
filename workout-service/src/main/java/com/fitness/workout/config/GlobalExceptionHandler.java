@@ -5,6 +5,7 @@ import com.fitness.workout.dto.ErrorResponse;
 import com.fitness.workout.exception.BusinessValidationException;
 import com.fitness.workout.exception.ConflictException;
 import com.fitness.workout.exception.EntityNotFoundException;
+import com.fitness.workout.exception.InvalidInviteCodeException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -121,6 +122,22 @@ public class GlobalExceptionHandler {
                 HttpStatus.FORBIDDEN.value(),
                 FORBIDDEN,
                 JsonAccessDeniedHandler.FORBIDDEN_MESSAGE,
+                null,
+                Instant.now(),
+                extractPath(request)
+        );
+        return new ResponseEntity<>(errorResponse, HttpStatus.FORBIDDEN);
+    }
+
+    // 403 del registro con un código de invitación incorrecto. Mensaje propio (no el genérico de
+    // permisos) para que quien se equivoca al escribirlo sepa qué ha fallado.
+    @ExceptionHandler(InvalidInviteCodeException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidInviteCode(
+            InvalidInviteCodeException ex, WebRequest request) {
+        ErrorResponse errorResponse = new ErrorResponse(
+                HttpStatus.FORBIDDEN.value(),
+                FORBIDDEN,
+                ex.getMessage(),
                 null,
                 Instant.now(),
                 extractPath(request)

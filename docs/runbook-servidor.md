@@ -504,13 +504,14 @@ Los repos son públicos, así que no hace falta ninguna clave para clonarlos.
 
 ### 11.2 Crear el `.env` con los secretos
 
-El `.env` guarda tres secretos que solo existen en el servidor:
+El `.env` guarda cuatro secretos que solo existen en el servidor:
 
 | Variable | Para qué sirve |
 |---|---|
 | `MYSQL_ROOT_PASSWORD` | Contraseña del administrador de MySQL. La app no la usa; existe porque MySQL la exige. |
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout`, el que usa la app. Ese usuario solo tiene permisos sobre la base de datos `workout_db`. |
 | `JWT_SECRET` | La clave con la que el API firma los tokens de login. Quien la tenga podría fabricar tokens válidos, así que tiene que ser larga y aleatoria. |
+| `INVITE_CODE` | El código que pide el formulario de registro. Solo quien lo tenga puede crear cuenta: es lo que impide que los bots llenen la BD de cuentas basura (ver `docs/spring-security.md` § 12). Se lo das a tus amigos; si se filtra, lo cambias y recreas el API (`docker compose up -d api`). |
 
 Se crea así:
 
@@ -521,6 +522,7 @@ cat > .env <<EOF
 MYSQL_ROOT_PASSWORD=$(openssl rand -base64 32)
 WORKOUT_DB_PASSWORD=$(openssl rand -base64 32)
 JWT_SECRET=$(openssl rand -base64 48)
+INVITE_CODE=$(openssl rand -base64 12)
 SITE_ADDRESS=forja-gym.duckdns.org
 CORS_ORIGIN=https://forja-gym.duckdns.org
 COMPOSE_FILE=compose.prod.yaml
@@ -534,6 +536,9 @@ ls -l .env       # debe mostrar -rw-------
 - `cat > .env <<EOF ... EOF` escribe en el fichero todo lo que hay entre las dos `EOF`.
 - `$(openssl rand -base64 32)` genera 32 bytes aleatorios en texto. Cada secreto es distinto y
   nadie lo ha escrito a mano.
+- `INVITE_CODE` es más corto (12 bytes → 16 caracteres) porque hay que dárselo a personas. Con el
+  límite de 10 intentos por minuto, adivinarlo es imposible en la práctica. Lo ves con
+  `grep INVITE_CODE .env`.
 - `SITE_ADDRESS` le dice a Caddy el dominio. Al ver un dominio real, Caddy activa HTTPS solo.
 - `COMPOSE_FILE` es una comodidad: Compose lo lee del `.env` y así basta con escribir
   `docker compose ps` en vez de `docker compose -f compose.prod.yaml ps`.

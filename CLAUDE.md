@@ -34,6 +34,7 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 
 **Usuarios y seguridad:**
 - `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
+- Protección de `/auth/**` (ver `docs/spring-security.md` § 12): el registro exige `inviteCode` = `app.auth.invite-code` (`INVITE_CODE` en prod, `gym-dev` en dev; `InviteCodeValidator`, comparación en tiempo constante, 403 si no coincide, comprobado antes que el email). `AuthRateLimitFilter` (Bucket4j + Caffeine, en memoria: una sola instancia) limita a 10 intentos por IP y minuto → 429 con `Retry-After`; la IP real llega de Caddy vía `X-Forwarded-For` con `server.forward-headers-strategy=native`. En los tests de integración que llaman a `/auth/**`, cada test usa su propia IP (`setRemoteAddr`) para no agotar el límite.
 
 **Propiedad de los datos (multiusuario):**
 - El dueño (`user_id`) solo se guarda en la raíz de cada árbol: `programs` y `workout_sessions`. Rutinas, ejercicios y series lo heredan de su programa (`routines.program_id` es NOT NULL); los hijos de una sesión, de la sesión. El catálogo (`ExerciseTemplate`) es compartido y no tiene dueño.
@@ -124,6 +125,7 @@ Este es un proyecto de aprendizaje, así que:
   - `EntityNotFoundException` → entidad no encontrada (404)
   - `BusinessValidationException` → regla de negocio violada (400/422)
   - `ConflictException` → conflicto de estado (409, ej. activar un programa cuando ya hay uno activo)
+  - `InvalidInviteCodeException` → código de invitación del registro incorrecto (403)
 - `GlobalExceptionHandler` (`config/`) centraliza el mapeo de excepciones a respuestas HTTP con `ErrorResponse`.
 
 ## Qué revisar en un PR
@@ -148,5 +150,5 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades
-- `docs/spring-security.md`: cadena de filtros, errores 401/403, registro, BCrypt/DelegatingPasswordEncoder, CORS, CSRF y tests de seguridad
+- `docs/spring-security.md`: cadena de filtros, errores 401/403, registro, BCrypt/DelegatingPasswordEncoder, CORS, CSRF, tests de seguridad y protección de `/auth/**` (código de invitación y rate limiting, § 12)
 - `docs/jwt.md`: qué es un JWT, firma y secreto, encoder/decoder, login, roles, depuración y refresh tokens

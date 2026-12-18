@@ -7,10 +7,12 @@ import com.fitness.workout.dto.UserResponse;
 import com.fitness.workout.entity.UserEntity;
 import com.fitness.workout.enums.Role;
 import com.fitness.workout.exception.ConflictException;
+import com.fitness.workout.exception.InvalidInviteCodeException;
 import com.fitness.workout.mapper.UserMapper;
 import com.fitness.workout.repository.UserRepository;
 import com.fitness.workout.security.JwtTokenProvider;
 import com.fitness.workout.security.SecurityUser;
+import com.fitness.workout.validation.InviteCodeValidator;
 import com.fitness.workout.validation.UserValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -51,6 +53,10 @@ class AuthServiceImplTest {
     @Mock
     private UserValidator userValidator;
 
+    // Mock sin configurar = validate() no hace nada = código correcto. Su lógica se prueba en InviteCodeValidatorTest.
+    @Mock
+    private InviteCodeValidator inviteCodeValidator;
+
     // Se mockea el encoder: aquí no probamos BCrypt (eso es cosa de Spring), sino que el
     // servicio lo usa y guarda su resultado en vez de la contraseña en claro.
     @Mock
@@ -67,7 +73,7 @@ class AuthServiceImplTest {
 
     @Test
     void should_saveNormalizedEmailHashedPasswordAndUserRole_when_registering() {
-        RegisterRequest request = new RegisterRequest("  Dani@A.com ", "12345678", "Dani");
+        RegisterRequest request = new RegisterRequest("  Dani@A.com ", "12345678", "Dani", "codigo");
         UserEntity mapped = UserEntity.builder().displayName("Dani").build();
         UserResponse expected = new UserResponse(1L, "dani@a.com", "Dani", Role.USER, LocalDateTime.now());
 
@@ -93,7 +99,7 @@ class AuthServiceImplTest {
     void should_validateWithNormalizedEmail_when_registering() {
         // El validador debe recibir el email ya normalizado: si recibiera el original,
         // "Dani@A.com" no detectaría que "dani@a.com" ya existe.
-        RegisterRequest request = new RegisterRequest("Dani@A.com", "12345678", "Dani");
+        RegisterRequest request = new RegisterRequest("Dani@A.com", "12345678", "Dani", "codigo");
         when(userMapper.toEntity(request)).thenReturn(new UserEntity());
         when(userRepository.save(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -104,7 +110,7 @@ class AuthServiceImplTest {
 
     @Test
     void should_throwConflictAndNotSave_when_emailAlreadyExists() {
-        RegisterRequest request = new RegisterRequest("dani@a.com", "12345678", "Dani");
+        RegisterRequest request = new RegisterRequest("dani@a.com", "12345678", "Dani", "codigo");
         doThrow(new ConflictException("Ya existe"))
                 .when(userValidator).validateForRegister("dani@a.com");
 
@@ -114,6 +120,19 @@ class AuthServiceImplTest {
         // Si la validación falla no debe hashearse la contraseña ni tocar la BD.
         verify(passwordEncoder, never()).encode(any());
         verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void should_throwAndNotCheckEmail_when_inviteCodeIsInvalid() {
+        RegisterRequest request = new RegisterRequest("dani@a.com", "12345678", "Dani", "malo");
+        doThrow(new InvalidInviteCodeException("Código de invitación no válido"))
+                .when(inviteCodeValidator).validate("malo");
+
+        assertThatThrownBy(() -> authService.register(request))
+                .isInstanceOf(InvalidInviteCodeException.class);
+
+        // El código va primero: sin él no se consulta si el email existe (un 409 lo revelaría) ni se guarda nada.
+        verifyNoInteractions(userValidator, passwordEncoder, userRepository);
     }
 
     // =========================================================================
