@@ -14,8 +14,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import com.fitness.workout.dto.PageResponse;
+import org.mockito.ArgumentMatchers;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 
 import java.util.Collections;
 import java.util.List;
@@ -100,6 +105,62 @@ class ExerciseTemplateServiceImplTest {
         List<ExerciseTemplateResponse> result = exerciseTemplateService.findAll();
 
         assertThat(result).hasSize(2);
+    }
+
+    // --- findByNameAndMuscleGroup ---
+    // Con mocks solo probamos lo que hace el servicio (delegar, mapear, montar el PageResponse).
+    // Que la Specification filtre bien (mayúsculas, combinaciones) necesita una BD real: test de repositorio.
+
+    @Test
+    void should_returnMappedPage_when_templatesMatchFilters() {
+        Pageable pageable = PageRequest.of(0, 2);
+        ExerciseTemplateEntity entity1 = buildEntity(1L, "Press Banca", MuscleGroup.CHEST);
+        ExerciseTemplateEntity entity2 = buildEntity(2L, "Press Inclinado", MuscleGroup.CHEST);
+        ExerciseTemplateResponse response1 = buildResponse(1L, "Press Banca", MuscleGroup.CHEST);
+        ExerciseTemplateResponse response2 = buildResponse(2L, "Press Inclinado", MuscleGroup.CHEST);
+
+        // 5 resultados en total con páginas de 2 → 3 páginas; devolvemos la primera
+        when(exerciseTemplateRepository.findAll(ArgumentMatchers.<Specification<ExerciseTemplateEntity>>any(), eq(pageable)))
+                .thenReturn(new PageImpl<>(List.of(entity1, entity2), pageable, 5));
+        when(exerciseTemplateMapper.toResponse(entity1)).thenReturn(response1);
+        when(exerciseTemplateMapper.toResponse(entity2)).thenReturn(response2);
+
+        PageResponse<ExerciseTemplateResponse> result =
+                exerciseTemplateService.findByNameAndMuscleGroup("press", MuscleGroup.CHEST, pageable);
+
+        assertThat(result.content()).containsExactly(response1, response2);
+        assertThat(result.page()).isZero();
+        assertThat(result.size()).isEqualTo(2);
+        assertThat(result.totalElements()).isEqualTo(5);
+        assertThat(result.totalPages()).isEqualTo(3);
+        assertThat(result.first()).isTrue();
+        assertThat(result.last()).isFalse();
+    }
+
+    @Test
+    void should_returnEmptyPage_when_noTemplatesMatch() {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(exerciseTemplateRepository.findAll(ArgumentMatchers.<Specification<ExerciseTemplateEntity>>any(), eq(pageable)))
+                .thenReturn(Page.empty(pageable));
+
+        PageResponse<ExerciseTemplateResponse> result =
+                exerciseTemplateService.findByNameAndMuscleGroup("inexistente", MuscleGroup.BACK, pageable);
+
+        assertThat(result.content()).isEmpty();
+        assertThat(result.totalElements()).isZero();
+        verifyNoInteractions(exerciseTemplateMapper);
+    }
+
+    @Test
+    void should_searchWithoutFilters_when_nameAndMuscleGroupAreNull() {
+        // Regresión: antes el servicio lanzaba BusinessValidationException si muscleGroup era null
+        Pageable pageable = PageRequest.of(0, 20);
+        when(exerciseTemplateRepository.findAll(ArgumentMatchers.<Specification<ExerciseTemplateEntity>>any(), eq(pageable)))
+                .thenReturn(Page.empty(pageable));
+
+        exerciseTemplateService.findByNameAndMuscleGroup(null, null, pageable);
+
+        verify(exerciseTemplateRepository).findAll(ArgumentMatchers.<Specification<ExerciseTemplateEntity>>any(), eq(pageable));
     }
 
     // --- update ---
