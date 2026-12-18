@@ -93,10 +93,10 @@ Este es un proyecto de aprendizaje, así que:
 ## Migraciones Flyway
 - Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
 - Nunca modificar un script ya aplicado; crear uno nuevo que corrija el anterior
-- Migraciones actuales hasta V10 (V9 crea la tabla `users` para Spring Security; V10 añade `user_id` a `programs` y `workout_sessions` y hace `routines.program_id` NOT NULL)
+- Migraciones actuales hasta V11 (V9 crea la tabla `users` para Spring Security; V10 añade `user_id` a `programs` y `workout_sessions` y hace `routines.program_id` NOT NULL; V11 deja a `NULL` el `image_url` de todo el catálogo `exercise_templates`, sin cambiar el esquema)
 
 ## Documentación OpenAPI (Swagger)
-- Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.2.0, compatible con Spring Boot 4)
+- Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.3.0, compatible con Spring Boot 4)
 - Configuración central en `config/OpenApiConfig.java` (título, descripción, versión del servicio)
 - **Todo controller nuevo debe documentarse** con estas anotaciones obligatorias:
   - `@Tag(name = "...", description = "...")` en la clase → agrupa los endpoints en Swagger UI
