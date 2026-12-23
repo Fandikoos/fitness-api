@@ -5,22 +5,20 @@ import com.fitness.workout.exception.BusinessValidationException;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
  * Centraliza las validaciones de negocio de las medidas corporales.
- * Los rangos de cada medida los comprueba Bean Validation en MeasureRequest; aquí van las
- * reglas que afectan a varios campos y los límites de fechas.
+ * Los rangos de cada medida los comprueba Bean Validation en MeasureRequest; aquí van la
+ * regla que afecta a varios campos y el rango de fechas de la búsqueda.
  *
  * Lanza BusinessValidationException (→ 422) porque el error está en la propia petición.
  */
 @Component
 public class MeasureValidator {
 
-    // Límites amplios: detectan años mal escritos (0026 en vez de 2026) y evitan fechas que
-    // desbordan LocalDate o el DATETIME de MySQL (→ 500).
+    // Límites amplios: evitan fechas que desbordan LocalDate o el DATETIME de MySQL (→ 500).
     static final LocalDate MIN_DATE = LocalDate.of(2000, 1, 1);
     static final LocalDate MAX_DATE = LocalDate.of(2100, 12, 31);
 
@@ -29,7 +27,6 @@ public class MeasureValidator {
      */
     public void validateRequest(MeasureRequest request) {
         validateAtLeastOneMeasure(request);
-        validateMeasuredAt(request.measuredAt());
     }
 
     /**
@@ -58,10 +55,4 @@ public class MeasureValidator {
         }
     }
 
-    // El límite superior ya lo cubre @PastOrPresent. Null es válido: la fecha la pone el servicio.
-    private void validateMeasuredAt(LocalDateTime measuredAt) {
-        if (measuredAt != null && measuredAt.toLocalDate().isBefore(MIN_DATE)) {
-            throw new BusinessValidationException("La fecha de la medida no puede ser anterior a " + MIN_DATE);
-        }
-    }
 }

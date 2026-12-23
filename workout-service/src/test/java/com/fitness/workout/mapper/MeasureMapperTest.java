@@ -27,24 +27,13 @@ class MeasureMapperTest {
         MeasureEntity entity = existingMeasure(owner);
 
         mapper.updateEntity(new MeasureRequest(
-                new BigDecimal("74"), null, null, null, null, null, null, null), entity);
+                new BigDecimal("74"), null, null, null, null, null, null), entity);
 
         assertThat(entity.getId()).isEqualTo(1L);
         assertThat(entity.getUser()).isSameAs(owner);
         assertThat(entity.getMeasuredAt()).isEqualTo(ORIGINAL_DATE);
         assertThat(entity.getWeightKg()).isEqualByComparingTo("74");
         assertThat(entity.getWaistCm()).isNull();
-    }
-
-    @Test
-    void should_changeDate_when_requestIncludesIt() {
-        MeasureEntity entity = existingMeasure(null);
-        LocalDateTime newDate = LocalDateTime.of(2026, 12, 2, 9, 30);
-
-        mapper.updateEntity(new MeasureRequest(
-                new BigDecimal("74"), null, null, null, null, null, null, newDate), entity);
-
-        assertThat(entity.getMeasuredAt()).isEqualTo(newDate);
     }
 
     private static MeasureEntity existingMeasure(UserEntity owner) {

@@ -349,7 +349,7 @@ class OwnershipIntegrationTest {
 
         assertMeasureOfUserAIsIntact();
         mockMvc.perform(get(MEASURES_URL).with(as(userB))
-                        .param("from", "2026-11-01").param("to", "2026-11-30"))
+                        .param("from", "2000-01-01").param("to", "2100-12-31"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(0)));
     }
@@ -419,14 +419,14 @@ class OwnershipIntegrationTest {
 
     private Long createMeasure(UserEntity owner) throws Exception {
         return postAndGetId(owner, MEASURES_URL, """
-                {"weightKg": 75.5, "measuredAt": "2026-11-02T08:00:00"}
+                {"weightKg": 75.5}
                 """);
     }
 
     // No hay GET /measures/{id}: se comprueba con el listado por fechas del propio A.
     private void assertMeasureOfUserAIsIntact() throws Exception {
         mockMvc.perform(get(MEASURES_URL).with(as(userA))
-                        .param("from", "2026-11-01").param("to", "2026-11-30"))
+                        .param("from", "2000-01-01").param("to", "2100-12-31"))
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].weightKg").value(75.5));
     }

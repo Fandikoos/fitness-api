@@ -8,7 +8,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,31 +24,18 @@ class MeasureValidatorTest {
         m[informed] = new BigDecimal("50");
 
         assertThatCode(() -> validator.validateRequest(
-                new MeasureRequest(m[0], m[1], m[2], m[3], m[4], m[5], m[6], null)))
+                new MeasureRequest(m[0], m[1], m[2], m[3], m[4], m[5], m[6])))
                 .doesNotThrowAnyException();
     }
 
     @Test
-    void should_throw_when_onlyDateIsInformed() {
+    void should_throw_when_noMeasureIsInformed() {
         MeasureRequest request = new MeasureRequest(
-                null, null, null, null, null, null, null, LocalDateTime.of(2026, 12, 1, 8, 0));
+                null, null, null, null, null, null, null);
 
         assertThatThrownBy(() -> validator.validateRequest(request))
                 .isInstanceOf(BusinessValidationException.class)
                 .hasMessage("Debes indicar al menos una medida");
-    }
-
-    @Test
-    void should_throw_when_measuredAtYearIsMistyped() {
-        assertThatThrownBy(() -> validator.validateRequest(requestAt(LocalDateTime.of(26, 11, 1, 8, 0))))
-                .isInstanceOf(BusinessValidationException.class)
-                .hasMessage("La fecha de la medida no puede ser anterior a 2000-01-01");
-    }
-
-    @Test
-    void should_notThrow_when_measuredAtIsExactlyTheMinimum() {
-        assertThatCode(() -> validator.validateRequest(requestAt(LocalDateTime.of(2000, 1, 1, 0, 0))))
-                .doesNotThrowAnyException();
     }
 
     @Test
@@ -76,9 +62,5 @@ class MeasureValidatorTest {
                 .isInstanceOf(BusinessValidationException.class);
         assertThatThrownBy(() -> validator.validateDateRange(day, LocalDate.MAX))
                 .isInstanceOf(BusinessValidationException.class);
-    }
-
-    private static MeasureRequest requestAt(LocalDateTime measuredAt) {
-        return new MeasureRequest(new BigDecimal("75"), null, null, null, null, null, null, measuredAt);
     }
 }

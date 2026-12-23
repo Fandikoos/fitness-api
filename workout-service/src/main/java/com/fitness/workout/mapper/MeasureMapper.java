@@ -6,7 +6,6 @@ import com.fitness.workout.entity.MeasureEntity;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
-import org.mapstruct.NullValuePropertyMappingStrategy;
 
 import java.util.List;
 
@@ -22,6 +21,8 @@ public interface MeasureMapper {
     @Mapping(target = "id", ignore = true)
     // user: el dueño lo pone el servicio a partir del JWT, nunca viene del request
     @Mapping(target = "user", ignore = true)
+    // measuredAt: la pone el servicio con la hora actual de España
+    @Mapping(target = "measuredAt", ignore = true)
     MeasureEntity toEntity(MeasureRequest request);
 
     // Para el PUT: modifica la entidad ya cargada y el dirty checking genera el UPDATE.
@@ -29,8 +30,8 @@ public interface MeasureMapper {
     @Mapping(target = "id", ignore = true)
     // user: una medida no cambia de dueño
     @Mapping(target = "user", ignore = true)
-    // measuredAt es NOT NULL: si no viene, IGNORE conserva la fecha original en vez de pisarla con null
-    @Mapping(target = "measuredAt", nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+    // measuredAt: corregir una medida no cambia cuándo se tomó
+    @Mapping(target = "measuredAt", ignore = true)
     void updateEntity(MeasureRequest request, @MappingTarget MeasureEntity entity);
 
     // MapStruct reutiliza toResponse() internamente para mapear cada elemento de la lista.

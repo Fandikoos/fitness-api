@@ -39,10 +39,9 @@ public class MeasureServiceImpl implements MeasureService {
         measureValidator.validateRequest(measureRequest);
 
         MeasureEntity measure = measureMapper.toEntity(measureRequest);
-        if (measure.getMeasuredAt() == null) {
-            // Hora de España aunque el servidor vaya en UTC. Sin fracciones: basta con el segundo.
-            measure.setMeasuredAt(LocalDateTime.now(clock.withZone(businessZone)).truncatedTo(ChronoUnit.SECONDS));
-        }
+        // La fecha la pone siempre el servidor, nunca el cliente.
+        // Hora de España aunque el servidor vaya en UTC. Sin fracciones: basta con el segundo.
+        measure.setMeasuredAt(LocalDateTime.now(clock.withZone(businessZone)).truncatedTo(ChronoUnit.SECONDS));
         // El dueño sale del JWT. getReferenceById: proxy sin SELECT, para la FK basta el id.
         measure.setUser(userRepository.getReferenceById(currentUser.idUser()));
 
