@@ -10,14 +10,24 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - Mapeo: MapStruct 1.6.3 (con lombok-mapstruct-binding)
 - Migraciones: Flyway (scripts en `src/main/resources/db/migration/`)
 - Frontend: Angular 22, standalone components (en desarrollo)
-- Infra: Docker Compose (local), Kafka (mensajería async entre servicios) — pendiente
+- Infra: Docker Compose (local y producción), RabbitMQ (mensajería asíncrona entre servicios) — pendiente
 - Testing: JUnit 5, Mockito, Testcontainers (MySQL)
 
 ## Arquitectura
 - `workout-service`: gestión de rutinas, ejercicios, series, sesiones de entrenamiento y medidas corporales
-- `analytics-service`: cálculo de progresión de fuerza (consume eventos de workouts vía Kafka) — pendiente
-- `gateway`: API Gateway (Spring Cloud Gateway) — pendiente
-- Cada microservicio tiene su propia base de datos (database per service)
+- `progress-service`: gráfica de 1RM estimado por ejercicio y récords personales; guarda su propia copia de las series, recibida por eventos — pendiente
+- `gateway`: API Gateway (Spring Cloud Gateway, variante WebMVC) detrás de Caddy — pendiente
+- Cada microservicio tiene su propio schema y usuario de MySQL, en la misma instancia
+
+Decisiones de la siguiente etapa (registro en `docs/adr/`; nada de esto está implementado todavía):
+- `workout-service` publica un evento por sesión (`CREATED`/`UPDATED`/`DELETED`) con Transactional Outbox; no hay HTTP entre servicios (ADR-0001)
+- El consumidor es idempotente y descarta eventos antiguos con `lastEventId` por sesión; reintentos limitados y Dead Letter Queue
+- Carga inicial del histórico con un endpoint protegido que escribe en la outbox
+- JWT: pasar de HS256 a RS256 antes de crear `progress-service`
+- Monorepo: cada servicio en su carpeta, con su workflow de CI filtrado por rutas; la configuración de plataforma pasa a la raíz
+- IA: aplazada, sin decidir
+
+Orden de implementación: RS256 → configuración a la raíz y CI → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
 
 ### Modelo actual (workout-service)
 **Planificación (definición de rutinas):**
@@ -73,7 +83,7 @@ Este es un proyecto de aprendizaje, así que:
 - **Comentarios breves (1–3 líneas)**: el "por qué" de esa línea concreta. Las explicaciones
   largas (flujos, diagramas, comparativas, cómo funciona el framework) van a `docs/`, y el
   comentario enlaza a la sección (ej. `docs/jwt.md § 6`).
-- **Si usas un patrón o librería nueva** (Resilience4j, Testcontainers, Kafka
+- **Si usas un patrón o librería nueva** (Resilience4j, Testcontainers, RabbitMQ
   producers/consumers, MapStruct...), añade un comentario corto con el concepto
   detrás, no solo el código.
 - Sigue principios SOLID y arquitectura por capas estándar en Spring
@@ -150,6 +160,7 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
   Bloqueantes: S1, S2, S3 y S5
 
 ## Documentación
+- `docs/adr/`: decisiones de arquitectura (ADR); empezar por su `README.md`
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto
 - `docs/setup-local.md`: instrucciones de setup local
 - `docs/setup-prod.md`: imagen Docker de producción del backend (.dockerignore, usuario no root, healthcheck, memoria JVM, zona horaria) y cómo probarla en local
