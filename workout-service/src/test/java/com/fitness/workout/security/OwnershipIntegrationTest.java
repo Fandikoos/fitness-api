@@ -31,7 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Tests de autorización a nivel de objeto (BOLA / IDOR, OWASP API1): el usuario B no puede
- * leer, editar ni borrar los programas, rutinas y sesiones del usuario A.
+ * leer, editar ni borrar los programas, rutinas, sesiones y medidas del usuario A.
  *
  * --- Por qué integración y no unitarios ---
  * Lo que protege es el filtro por usuario DENTRO de la consulta (findByIdAndUserId...). Con
@@ -55,6 +55,7 @@ class OwnershipIntegrationTest {
     private static final String PROGRAMS_URL = ApiConfig.API_BASE_URL + "programs";
     private static final String ROUTINES_URL = ApiConfig.API_BASE_URL + "routines";
     private static final String SESSIONS_URL = ApiConfig.API_BASE_URL + "workout-sessions";
+    private static final String MEASURES_URL = ApiConfig.API_BASE_URL + "measures";
     private static final String SESSION_DATE = "2026-11-02";
 
     @Autowired
@@ -339,6 +340,54 @@ class OwnershipIntegrationTest {
     }
 
     // =========================================================================
+    // Medidas corporales
+    // =========================================================================
+
+    @Test
+    void should_notReturnMeasuresOfUserA_when_userBListsMeasures() throws Exception {
+        createMeasure(userA);
+
+        assertMeasureOfUserAIsIntact();
+        mockMvc.perform(get(MEASURES_URL).with(as(userB))
+                        .param("from", "2026-11-01").param("to", "2026-11-30"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
+    }
+
+    @Test
+    void should_return404AndKeepMeasure_when_userBUpdatesMeasureOfUserA() throws Exception {
+        Long measureA = createMeasure(userA);
+
+        mockMvc.perform(put(MEASURES_URL + "/" + measureA).with(as(userB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\": 120}"))
+                .andExpect(status().isNotFound());
+
+        assertMeasureOfUserAIsIntact();
+    }
+
+    @Test
+    void should_return404NotUnprocessable_when_userBSendsEmptyUpdateToMeasureOfUserA() throws Exception {
+        // Un 422 le confirmaría a B que la medida existe: el dueño se comprueba antes que la regla de negocio.
+        Long measureA = createMeasure(userA);
+
+        mockMvc.perform(put(MEASURES_URL + "/" + measureA).with(as(userB))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void should_return404AndKeepMeasure_when_userBDeletesMeasureOfUserA() throws Exception {
+        Long measureA = createMeasure(userA);
+
+        mockMvc.perform(delete(MEASURES_URL + "/" + measureA).with(as(userB)))
+                .andExpect(status().isNotFound());
+
+        assertMeasureOfUserAIsIntact();
+    }
+
+    // =========================================================================
     // Helpers
     // =========================================================================
 
@@ -366,6 +415,20 @@ class OwnershipIntegrationTest {
 
     private Long createSession(UserEntity owner, Long routineId) throws Exception {
         return postAndGetId(owner, SESSIONS_URL, sessionJson(routineId));
+    }
+
+    private Long createMeasure(UserEntity owner) throws Exception {
+        return postAndGetId(owner, MEASURES_URL, """
+                {"weightKg": 75.5, "measuredAt": "2026-11-02T08:00:00"}
+                """);
+    }
+
+    // No hay GET /measures/{id}: se comprueba con el listado por fechas del propio A.
+    private void assertMeasureOfUserAIsIntact() throws Exception {
+        mockMvc.perform(get(MEASURES_URL).with(as(userA))
+                        .param("from", "2026-11-01").param("to", "2026-11-30"))
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].weightKg").value(75.5));
     }
 
     private Long postAndGetId(UserEntity owner, String url, String json) throws Exception {

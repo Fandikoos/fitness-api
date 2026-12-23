@@ -14,7 +14,7 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - Testing: JUnit 5, Mockito, Testcontainers (MySQL)
 
 ## Arquitectura
-- `workout-service`: gestión de rutinas, ejercicios, series y sesiones de entrenamiento
+- `workout-service`: gestión de rutinas, ejercicios, series, sesiones de entrenamiento y medidas corporales
 - `analytics-service`: cálculo de progresión de fuerza (consume eventos de workouts vía Kafka) — pendiente
 - `gateway`: API Gateway (Spring Cloud Gateway) — pendiente
 - Cada microservicio tiene su propia base de datos (database per service)
@@ -32,12 +32,19 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - `LoggedExerciseEntity` → ejercicio ejecutado en una sesión (orden, notas). Referencia a ExerciseTemplate.
 - `LoggedSetEntity` → serie ejecutada (weightKg, reps, RPE). Pertenece a un LoggedExercise.
 
+**Medidas corporales:**
+- `MeasureEntity` → registro de medidas de un usuario en un momento concreto (weightKg, bicepsCm, waistCm, hipCm, chestCm, neckCm, thighCm, measuredAt, user). Columnas fijas y opcionales, pero cada registro exige al menos una (`MeasureValidator`, 422). Puede haber varios registros al día (sin constraint única).
+- Endpoints en `/measures`: `POST`, `GET ?from&to` (ambos días incluidos, de más antigua a más reciente), `PUT /{id}` (reemplaza el registro completo: la medida que no llega queda a `null`; sin `measuredAt` conserva la fecha) y `DELETE /{id}`.
+- Fechas: `measuredAt` no puede ser futura (400) ni anterior a 2000 (422); en el `GET`, `from` ≤ `to` y ambas entre 2000 y 2100 (422).
+- `measuredAt` es hora de España sin zona (con `Z` o desfase → 400, `@JsonFormat(lenient = FALSE)`); si no llega, la pone el servicio con `Clock` + `ZoneId businessZone` (`ClockConfig`).
+- La altura va en `UserEntity.heightCm` (cambia poco en un adulto). Pendiente: ningún endpoint la lee ni la modifica todavía.
+
 **Usuarios y seguridad:**
-- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
+- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN, heightCm opcional). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
 - Protección de `/auth/**` (ver `docs/spring-security.md` § 12): el registro exige `inviteCode` = `app.auth.invite-code` (`INVITE_CODE` en prod, `gym-dev` en dev; `InviteCodeValidator`, comparación en tiempo constante, 403 si no coincide, comprobado antes que el email). `AuthRateLimitFilter` (Bucket4j + Caffeine, en memoria: una sola instancia) limita a 10 intentos por IP y minuto → 429 con `Retry-After`; la IP real llega de Caddy vía `X-Forwarded-For` con `server.forward-headers-strategy=native`. En los tests de integración que llaman a `/auth/**`, cada test usa su propia IP (`setRemoteAddr`) para no agotar el límite.
 
 **Propiedad de los datos (multiusuario):**
-- El dueño (`user_id`) solo se guarda en la raíz de cada árbol: `programs` y `workout_sessions`. Rutinas, ejercicios y series lo heredan de su programa (`routines.program_id` es NOT NULL); los hijos de una sesión, de la sesión. El catálogo (`ExerciseTemplate`) es compartido y no tiene dueño.
+- El dueño (`user_id`) solo se guarda en la raíz de cada árbol: `programs`, `workout_sessions` y `measures` (sin hijos). Rutinas, ejercicios y series lo heredan de su programa (`routines.program_id` es NOT NULL); los hijos de una sesión, de la sesión. El catálogo (`ExerciseTemplate`) es compartido y no tiene dueño.
 - Los servicios obtienen el usuario con `security/CurrentUser.idUser()` (lee el `sub` del JWT) y filtran **en la consulta** (`findByIdAndUserId`, `findByIdAndProgramUserId`...), nunca con `findById` + comprobación en Java.
 - Un recurso de otro usuario responde **404 con el mismo mensaje** que uno inexistente (no 403), para no revelar que existe (BOLA / OWASP API1). La comprobación de dueño va **antes** que los validadores de negocio, para que un 409 no filtre datos ajenos.
 - Al crear, el dueño sale del JWT (`userRepository.getReferenceById(currentUser.idUser())`), nunca del request.
@@ -93,7 +100,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Migraciones Flyway
 - Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
 - Nunca modificar un script ya aplicado; crear uno nuevo que corrija el anterior
-- Migraciones actuales hasta V11 (V9 crea la tabla `users` para Spring Security; V10 añade `user_id` a `programs` y `workout_sessions` y hace `routines.program_id` NOT NULL; V11 deja a `NULL` el `image_url` de todo el catálogo `exercise_templates`, sin cambiar el esquema)
+- Migraciones actuales hasta V12 (V9 crea la tabla `users` para Spring Security; V10 añade `user_id` a `programs` y `workout_sessions` y hace `routines.program_id` NOT NULL; V11 deja a `NULL` el `image_url` de todo el catálogo `exercise_templates`, sin cambiar el esquema; V12 crea la tabla `measures` y añade `users.height_cm`)
 
 ## Documentación OpenAPI (Swagger)
 - Librería: `springdoc-openapi-starter-webmvc-ui` (versión 3.3.0, compatible con Spring Boot 4)

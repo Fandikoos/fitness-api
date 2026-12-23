@@ -158,6 +158,7 @@ Response HTTP con el status y body correctos
 | HTTP Status | Cuándo usarlo | Excepción de dominio |
 |---|---|---|
 | 400 Bad Request | Formato del request inválido (campo vacío, tipo incorrecto) | `MethodArgumentNotValidException` (Spring) |
+| 400 Bad Request | Falta un `@RequestParam` obligatorio | `MissingServletRequestParameterException` (Spring) |
 | 403 Forbidden | Autenticado pero sin el rol necesario | `AccessDeniedException` (la lanza `@PreAuthorize`, ver [`spring-security.md` § 11](spring-security.md)) |
 | 404 Not Found | Entidad no encontrada | `EntityNotFoundException` |
 | 409 Conflict | Choca con el estado de la BD (duplicado, recurso en uso) | `ConflictException` |
@@ -289,3 +290,11 @@ if (!templateIds.add(ex.exerciseTemplateId())) {
 La lanza Spring automáticamente cuando `@Valid` detecta que un DTO viola
 sus anotaciones (`@NotBlank`, `@Min`, etc.). Mapea a **400 Bad Request**.
 Nuestro handler extrae todos los errores de campo para devolverlos en la lista `errors`.
+
+### MissingServletRequestParameterException
+La lanza Spring cuando falta un `@RequestParam` obligatorio (ej. `GET /measures?from=2026-11-01`
+sin `to`), antes de entrar en el controller. Mapea a **400 Bad Request**.
+
+No hace falta crear una excepción propia: esas son para reglas de **tu** negocio. Cuando el error lo
+detecta Spring, la excepción ya existe y solo hay que añadir su handler. Sin él, la captura el
+genérico de `Exception.class` y sale un 500, que culpa al servidor de un error del cliente.

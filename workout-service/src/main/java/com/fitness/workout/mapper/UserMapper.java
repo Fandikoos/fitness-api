@@ -28,6 +28,8 @@ public interface UserMapper {
     //   MapStruct no los mapearía, pero lo ignoramos explícitamente para dejarlo claro.
     // - role: lo asigna el servicio (siempre USER). Si viniera del request, cualquiera
     //   podría registrarse como ADMIN.
+    // - heightCm: no se pide en el registro; el usuario la indicará después
+    @Mapping(target = "heightCm", ignore = true)
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "email", ignore = true)

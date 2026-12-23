@@ -15,6 +15,7 @@ import com.fitness.workout.security.JsonAccessDeniedHandler;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -232,6 +233,22 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_REQUEST.value(),
                 BAD_REQUEST,
                 message,
+                null,
+                Instant.now(),
+                extractPath(request)
+        );
+        return new ResponseEntity<>(errorResponse, HttpStatus.BAD_REQUEST);
+    }
+
+    // Spring lanza MissingServletRequestParameterException cuando falta un @RequestParam obligatorio,
+    // antes de entrar en el controller. Sin este handler saldría un 500, pero el error es del cliente.
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ErrorResponse> handleMissingRequestParameter(
+            MissingServletRequestParameterException ex, WebRequest request) {
+        ErrorResponse errorResponse = new ErrorResponse(
+                HttpStatus.BAD_REQUEST.value(),
+                BAD_REQUEST,
+                "Falta el parámetro obligatorio '%s'".formatted(ex.getParameterName()),
                 null,
                 Instant.now(),
                 extractPath(request)

@@ -4,6 +4,7 @@ import com.fitness.workout.enums.Role;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -43,6 +44,10 @@ public class UserEntity {
     @Column(nullable = false)
     @Enumerated(EnumType.STRING)
     private Role role;
+
+    // Opcional: no se pide en el registro.
+    @Column(precision = 5, scale = 2)
+    private BigDecimal heightCm;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
