@@ -25,8 +25,10 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -65,7 +67,7 @@ class MeasureIntegrationTest {
     }
 
     @Test
-    void should_createMeasureWithCurrentDate_when_dateIsMissing() throws Exception {
+    void should_createMeasureWithCurrentDate_when_requestIsValid() throws Exception {
         mockMvc.perform(post(MEASURES_URL).with(asUser())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"weightKg\": 75.5}"))
                 .andExpect(status().isCreated())
@@ -83,34 +85,20 @@ class MeasureIntegrationTest {
     }
 
     @Test
-    void should_return400_when_measureIsOutOfRangeOrDateIsFuture() throws Exception {
+    void should_return400_when_measureIsOutOfRange() throws Exception {
         mockMvc.perform(post(MEASURES_URL).with(asUser())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"weightKg\": 755}"))
                 .andExpect(status().isBadRequest());
-        mockMvc.perform(post(MEASURES_URL).with(asUser())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"weightKg\": 75, \"measuredAt\": \"2999-01-01T10:00:00\"}"))
-                .andExpect(status().isBadRequest());
     }
 
     @Test
-    void should_return400_when_measuredAtHasTimeZone() throws Exception {
-        // "Z" es lo que genera toISOString() en JavaScript; "+01:00", una fecha con desfase explícito
-        for (String date : List.of("2026-11-01T10:00:00.000Z", "2026-11-01T10:00:00+01:00")) {
-            mockMvc.perform(post(MEASURES_URL).with(asUser())
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"weightKg\": 75, \"measuredAt\": \"%s\"}".formatted(date)))
-                    .andExpect(status().isBadRequest());
-        }
-    }
-
-    @Test
-    void should_createMeasureWithGivenDate_when_measuredAtHasNoTimeZone() throws Exception {
+    void should_ignoreClientDate_when_requestIncludesMeasuredAt() throws Exception {
+        // El request no tiene fecha: si un cliente la manda, se ignora y gana la del servidor
         mockMvc.perform(post(MEASURES_URL).with(asUser())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"weightKg\": 75, \"measuredAt\": \"2026-11-01T10:00:00\"}"))
+                        .content("{\"weightKg\": 75, \"measuredAt\": \"2020-01-01T10:00:00\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.measuredAt").value("2026-11-01T10:00:00"));
+                .andExpect(jsonPath("$.measuredAt", not(startsWith("2020"))));
     }
 
     @Test

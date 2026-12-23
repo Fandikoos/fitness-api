@@ -72,8 +72,8 @@ class MeasureServiceImplTest {
     // --- create ---
 
     @Test
-    void should_saveWithOwnerAndSpanishTime_when_dateIsMissing() {
-        MeasureRequest request = buildRequest(null);
+    void should_saveWithOwnerAndSpanishTime_when_creatingMeasure() {
+        MeasureRequest request = buildRequest();
         MeasureEntity entity = MeasureEntity.builder().build();
         UserEntity owner = UserEntity.builder().id(USER_ID).build();
         MeasureResponse expected = buildResponse();
@@ -89,20 +89,8 @@ class MeasureServiceImplTest {
     }
 
     @Test
-    void should_keepRequestDate_when_dateIsInformed() {
-        MeasureRequest request = buildRequest(ORIGINAL_DATE);
-        MeasureEntity entity = MeasureEntity.builder().measuredAt(ORIGINAL_DATE).build();
-        when(measureMapper.toEntity(request)).thenReturn(entity);
-        when(measureRepository.save(entity)).thenReturn(entity);
-
-        measureService.create(request);
-
-        assertThat(entity.getMeasuredAt()).isEqualTo(ORIGINAL_DATE);
-    }
-
-    @Test
     void should_notSave_when_createHasNoMeasures() {
-        MeasureRequest request = buildRequest(null);
+        MeasureRequest request = buildRequest();
         doThrow(new BusinessValidationException("vacío")).when(measureValidator).validateRequest(request);
 
         assertThatThrownBy(() -> measureService.create(request)).isInstanceOf(BusinessValidationException.class);
@@ -128,7 +116,7 @@ class MeasureServiceImplTest {
 
     @Test
     void should_updateMeasure_when_itBelongsToUser() {
-        MeasureRequest request = buildRequest(null);
+        MeasureRequest request = buildRequest();
         MeasureEntity entity = MeasureEntity.builder().id(5L).build();
         MeasureResponse expected = buildResponse();
         when(measureRepository.findByIdAndUserId(5L, USER_ID)).thenReturn(Optional.of(entity));
@@ -143,7 +131,7 @@ class MeasureServiceImplTest {
     void should_throwNotFoundBeforeValidating_when_updatingMissingOrForeignMeasure() {
         when(measureRepository.findByIdAndUserId(5L, USER_ID)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> measureService.update(5L, buildRequest(null)))
+        assertThatThrownBy(() -> measureService.update(5L, buildRequest()))
                 .isInstanceOf(EntityNotFoundException.class);
 
         verifyNoInteractions(measureValidator, measureMapper);
@@ -151,7 +139,7 @@ class MeasureServiceImplTest {
 
     @Test
     void should_notModifyEntity_when_updateHasNoMeasures() {
-        MeasureRequest request = buildRequest(null);
+        MeasureRequest request = buildRequest();
         when(measureRepository.findByIdAndUserId(5L, USER_ID))
                 .thenReturn(Optional.of(MeasureEntity.builder().id(5L).build()));
         doThrow(new BusinessValidationException("vacío")).when(measureValidator).validateRequest(request);
@@ -182,8 +170,8 @@ class MeasureServiceImplTest {
         verify(measureRepository, never()).delete(any());
     }
 
-    private static MeasureRequest buildRequest(LocalDateTime measuredAt) {
-        return new MeasureRequest(new BigDecimal("75"), null, null, null, null, null, null, measuredAt);
+    private static MeasureRequest buildRequest() {
+        return new MeasureRequest(new BigDecimal("75"), null, null, null, null, null, null);
     }
 
     private static MeasureResponse buildResponse() {

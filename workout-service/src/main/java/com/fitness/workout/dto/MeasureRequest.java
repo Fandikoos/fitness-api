@@ -1,11 +1,8 @@
 package com.fitness.workout.dto;
 
-import com.fasterxml.jackson.annotation.JsonFormat;
-import com.fasterxml.jackson.annotation.OptBoolean;
 import jakarta.validation.constraints.*;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 
 /**
  * Medidas corporales tomadas en un momento concreto. Sirve para crear y para actualizar.
@@ -13,6 +10,8 @@ import java.time.LocalDateTime;
  * Todas las medidas son opcionales: Bean Validation ignora los null, así que los rangos solo
  * se comprueban en las que vienen informadas. Los rangos son amplios a propósito: buscan
  * errores de tecleo (755 en vez de 75.5), no juzgar si una medida es "normal".
+ *
+ * No lleva fecha: la pone el servidor al crear y no cambia al actualizar.
  */
 public record MeasureRequest(
 
@@ -51,14 +50,6 @@ public record MeasureRequest(
         @DecimalMin(value = "15.0", message = "El muslo debe medir al menos 15 cm")
         @DecimalMax(value = "150.0", message = "El muslo no puede superar los 150 cm")
         @Digits(integer = 3, fraction = 2, message = "El muslo admite como máximo 2 decimales")
-        BigDecimal thighCm,
-
-        // Opcional: si no viene, el servicio pone la hora actual. Es hora de España, sin zona:
-        // "ahora" lo decide el reloj de ClockConfig (docs/setup-prod.md § 6).
-        // lenient = FALSE: rechaza (400) una fecha UTC como "...T10:00:00Z" (toISOString() de JavaScript).
-        // Por defecto Jackson descarta la Z y se guardaría 1 o 2 horas antes sin avisar.
-        @JsonFormat(lenient = OptBoolean.FALSE)
-        @PastOrPresent(message = "La fecha de la medida no puede ser futura")
-        LocalDateTime measuredAt
+        BigDecimal thighCm
 ) {
 }

@@ -28,10 +28,10 @@ public class MeasureController {
 
     @Operation(summary = "Registrar medidas corporales",
             description = "Todas las medidas son opcionales, pero hay que indicar al menos una. "
-                    + "Sin measuredAt se usa la hora actual de España.")
+                    + "La fecha la pone el servidor (hora actual de España).")
     @ApiResponse(responseCode = "201", description = "Medidas registradas correctamente")
-    @ApiResponse(responseCode = "400", description = "Alguna medida fuera de rango, o fecha futura o con zona horaria")
-    @ApiResponse(responseCode = "422", description = "No se ha indicado ninguna medida o la fecha es anterior al año 2000")
+    @ApiResponse(responseCode = "400", description = "Alguna medida fuera de rango")
+    @ApiResponse(responseCode = "422", description = "No se ha indicado ninguna medida")
     @PostMapping
     public ResponseEntity<MeasureResponse> create(@Valid @RequestBody MeasureRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(measureService.create(request));
@@ -51,11 +51,11 @@ public class MeasureController {
 
     @Operation(summary = "Actualizar un registro de medidas",
             description = "Reemplaza el registro completo: una medida que no se envía queda vacía. "
-                    + "Sin measuredAt se conserva la fecha original.")
+                    + "La fecha del registro no cambia.")
     @ApiResponse(responseCode = "200", description = "Medidas actualizadas correctamente")
-    @ApiResponse(responseCode = "400", description = "Alguna medida fuera de rango, o fecha futura o con zona horaria")
+    @ApiResponse(responseCode = "400", description = "Alguna medida fuera de rango")
     @ApiResponse(responseCode = "404", description = "Medida no encontrada o de otro usuario")
-    @ApiResponse(responseCode = "422", description = "No se ha indicado ninguna medida o la fecha es anterior al año 2000")
+    @ApiResponse(responseCode = "422", description = "No se ha indicado ninguna medida")
     @PutMapping("/{id}")
     public ResponseEntity<MeasureResponse> update(@PathVariable Long id,
                                                   @Valid @RequestBody MeasureRequest request) {

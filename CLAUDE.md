@@ -34,9 +34,9 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 
 **Medidas corporales:**
 - `MeasureEntity` → registro de medidas de un usuario en un momento concreto (weightKg, bicepsCm, waistCm, hipCm, chestCm, neckCm, thighCm, measuredAt, user). Columnas fijas y opcionales, pero cada registro exige al menos una (`MeasureValidator`, 422). Puede haber varios registros al día (sin constraint única).
-- Endpoints en `/measures`: `POST`, `GET ?from&to` (ambos días incluidos, de más antigua a más reciente), `PUT /{id}` (reemplaza el registro completo: la medida que no llega queda a `null`; sin `measuredAt` conserva la fecha) y `DELETE /{id}`.
-- Fechas: `measuredAt` no puede ser futura (400) ni anterior a 2000 (422); en el `GET`, `from` ≤ `to` y ambas entre 2000 y 2100 (422).
-- `measuredAt` es hora de España sin zona (con `Z` o desfase → 400, `@JsonFormat(lenient = FALSE)`); si no llega, la pone el servicio con `Clock` + `ZoneId businessZone` (`ClockConfig`).
+- Endpoints en `/measures`: `POST`, `GET ?from&to` (ambos días incluidos, de más antigua a más reciente), `PUT /{id}` (reemplaza el registro completo: la medida que no llega queda a `null`; la fecha no cambia) y `DELETE /{id}`.
+- En el `GET`, `from` ≤ `to` y ambas fechas entre 2000 y 2100 (422).
+- `measuredAt` la pone siempre el servidor al crear (hora de España, `Clock` + `ZoneId businessZone` de `ClockConfig`): el request no lleva fecha y el `PUT` no la cambia.
 - La altura va en `UserEntity.heightCm` (cambia poco en un adulto). Pendiente: ningún endpoint la lee ni la modifica todavía.
 
 **Usuarios y seguridad:**
