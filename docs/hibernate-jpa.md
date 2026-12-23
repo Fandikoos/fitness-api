@@ -11,8 +11,9 @@ y errores comunes. Orientado a entender el "por que", no solo el "como".
 2. [Lazy vs Eager — estrategias de carga](#lazy-vs-eager)
 3. [El problema N+1](#problema-n-plus-1)
 4. [open-in-view — por que lo desactivamos](#open-in-view)
-5. [Buenas practicas con entidades](#buenas-practicas-entidades)
-6. [Errores comunes](#errores-comunes)
+5. [Dirty checking — por que create usa save() y update no](#dirty-checking)
+6. [Buenas practicas con entidades](#buenas-practicas-entidades)
+7. [Errores comunes](#errores-comunes)
 
 ---
 
@@ -241,6 +242,63 @@ la entidad a un objeto plano DENTRO del service, antes de salir de la transaccio
 
 ---
 
+## Dirty checking — por que create usa save() y update no {#dirty-checking}
+
+En `MeasureServiceImpl`, `create` llama a `save()` pero `update` no, y aun asi los cambios
+se guardan. La clave es si Hibernate **conoce** la entidad o no.
+
+### El update paso a paso
+
+```java
+@Transactional // en la clase
+public MeasureResponse update(Long id, MeasureRequest measureRequest) {
+    MeasureEntity measure = findOwnMeasure(id);
+    measureValidator.validateAtLeastOneMeasure(measureRequest);
+    measureMapper.updateEntity(measureRequest, measure);
+    return measureMapper.toResponse(measure);
+}
+```
+
+| Paso | Que pasa | Objeto en Java | Fila en la BD |
+|---|---|---|---|
+| 1. El controller llama a `update()` | Spring intercepta la llamada y abre la transaccion ANTES de entrar en el metodo | — | peso=75, cintura=82 |
+| 2. `findOwnMeasure(id)` | `SELECT`. La entidad queda **gestionada** y Hibernate guarda una **foto** de sus valores | peso=75, cintura=82 | peso=75, cintura=82 |
+| 3. `updateEntity(...)` | Setters de Java normales, sin SQL | peso=74, cintura=null | peso=75, cintura=82 |
+| 4. `toResponse(measure)` | Se crea el DTO con los valores nuevos | peso=74, cintura=null | peso=75, cintura=82 |
+| 5. El metodo termina | *Flush*: compara la entidad con la foto, ve diferencias y lanza el `UPDATE`. Despues, commit | peso=74, cintura=null | peso=74, cintura=null |
+
+**Hibernate no compara la request con la entidad**: ni sabe que la request existe. Compara
+la entidad con la foto que le hizo al cargarla. Si no ha cambiado nada, no lanza ningun `UPDATE`.
+
+Si salta una excepcion por el camino (por ejemplo, el 422 del validador), hay rollback
+y no se guarda nada.
+
+### Por que create si necesita save()
+
+En `create` la entidad la construye el mapper: es un objeto Java nuevo que Hibernate no conoce
+y del que no tiene foto. `save()` le dice "empieza a gestionar este objeto" y genera el `INSERT`.
+
+| | De donde sale la entidad | Hibernate la vigila | Hace falta `save()` | SQL | Cuando se lanza |
+|---|---|---|---|---|---|
+| `create` | Objeto nuevo (mapper) | No, hasta el `save()` | Si | `INSERT` | En el propio `save()`: con `GenerationType.IDENTITY` el id lo genera la BD al insertar |
+| `update` | `SELECT` del repositorio | Si, desde que se carga | No | `UPDATE` | En el flush, justo antes del commit |
+
+Poner `save()` en el `update` no romperia nada, solo seria redundante.
+
+### Cuidado con @Transactional
+
+- **Sin `@Transactional`**, los cambios del `update` se pierden **sin dar ningun error**: la entidad
+  deja de estar gestionada en cuanto termina la consulta y no hay flush que lance el `UPDATE`.
+- **Con `@Transactional(readOnly = true)`** tampoco se guardan: Spring desactiva el flush automatico.
+  Por eso solo se usa en metodos de lectura (y de paso se ahorra el coste de guardar y comparar fotos).
+
+### Como verlo
+
+Con el perfil `dev` (logs SQL activados), haz un `PUT /measures/{id}`: veras un `SELECT` y despues
+un `UPDATE`. Si repites la misma peticion, solo saldra el `SELECT`, porque ya no hay diferencias.
+
+---
+
 ## Buenas practicas con entidades {#buenas-practicas-entidades}
 
 ### 1. Nunca exponer entidades en el API
@@ -425,6 +483,7 @@ viene de un `findById()` dentro de la misma transaccion.
 |----------|--------------|
 | Fetch type | LAZY siempre, JOIN FETCH cuando necesites los datos |
 | open-in-view | Desactivado (spring.jpa.open-in-view=false) |
+| Guardar cambios | Entidad nueva: `save()`. Entidad cargada en la misma transaccion: basta con los setters |
 | Entidades en el API | Nunca, siempre usar DTOs |
 | CascadeType.ALL | Solo cuando el hijo no tiene sentido sin el padre |
 | N+1 | Detectar con show-sql, solucionar con batch_fetch_size o JOIN FETCH |
