@@ -1,7 +1,7 @@
 package com.fitness.workout.security;
 
 import com.fitness.workout.config.JwtProperties;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -45,8 +45,8 @@ public class JwtTokenProvider {
                 .expiresAt(now.plus(jwtProperties.expiration()))
                 .build();
 
-        // Sin indicar HS256, el encoder busca una clave RSA y falla ("Failed to select a JWK signing key").
-        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+        // RS256 sería el valor por defecto; se indica para que coincida a la vista con el del decoder.
+        JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).build();
 
         return jwtEncoder.encode(JwtEncoderParameters.from(header, claims));
     }

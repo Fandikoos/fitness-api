@@ -63,9 +63,10 @@ services:
       - 'SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/workout_db'
       - 'SPRING_DATASOURCE_USERNAME=workout'
       - 'SPRING_DATASOURCE_PASSWORD=${WORKOUT_DB_PASSWORD:?Falta WORKOUT_DB_PASSWORD en el .env}'
+      # La versión actual ya no lo usa. Se mantiene para poder hacer rollback a una anterior a RS256,
+      # que no arranca sin él. Se quitará cuando RS256 lleve un tiempo estable (ADR-0005).
       - 'JWT_SECRET=${JWT_SECRET:?Falta JWT_SECRET en el .env}'
-      # Rutas de las claves RS256 DENTRO del contenedor (ADR-0005). La app todavía no las usa: firma
-      # con JWT_SECRET, que se quitará cuando RS256 lleve un tiempo estable (hace falta para el rollback).
+      # Rutas de las claves RSA de los JWT DENTRO del contenedor (se montan en "volumes").
       - 'JWT_PRIVATE_KEY_PATH=/run/secrets/jwt-private.pem'
       - 'JWT_PUBLIC_KEY_PATH=/run/secrets/jwt-public.pem'
       # Código que hay que dar a quien quiera registrarse (docs/spring-security.md § 12).

@@ -510,7 +510,7 @@ El `.env` guarda cuatro secretos que solo existen en el servidor:
 |---|---|
 | `MYSQL_ROOT_PASSWORD` | Contraseña del administrador de MySQL. La app no la usa; existe porque MySQL la exige. |
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout`, el que usa la app. Ese usuario solo tiene permisos sobre la base de datos `workout_db`. |
-| `JWT_SECRET` | La clave con la que el API firma los tokens de login. Quien la tenga podría fabricar tokens válidos, así que tiene que ser larga y aleatoria. |
+| `JWT_SECRET` | Firmaba los tokens antes de RS256. La versión actual no lo usa, pero sin él no arrancaría un rollback a una versión anterior. Los tokens se firman ahora con las claves RSA (§ 11.10). |
 | `INVITE_CODE` | El código que pide el formulario de registro. Solo quien lo tenga puede crear cuenta: es lo que impide que los bots llenen la BD de cuentas basura (ver `docs/spring-security.md` § 12). Se lo das a tus amigos; si se filtra, lo cambias y recreas el API (`docker compose up -d api`). |
 
 Se crea así:
@@ -772,9 +772,9 @@ actualizar): si deja de conectar, repetir el paso 1.
 
 ### 11.10 Claves RSA de los JWT
 
-El ADR-0005 cambia la firma de los tokens a RS256, con dos claves: la **privada** firma y la
-**pública** solo valida. Aquí se dejan listas las claves y el contenedor; la app sigue usando
-`JWT_SECRET` (HS256), que **no se quita**.
+Los tokens se firman con RS256 (ADR-0005), con dos claves: la **privada** firma y la **pública** solo
+valida. Estos pasos se hicieron **antes** de desplegar RS256, con la app todavía en HS256. `JWT_SECRET`
+**no se quita** aún: lo necesita el rollback a una versión anterior.
 
 > ⚠️ El orden importa. `compose.prod.yaml` exige `JWT_KEYS_DIR` y los dos ficheros. Si se hace
 > `git pull` antes de los pasos 1 y 2, fallan todos los `docker compose` de esa carpeta, también

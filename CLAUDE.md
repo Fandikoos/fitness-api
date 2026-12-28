@@ -19,15 +19,15 @@ no shippear un producto. Prioriza claridad y buenas prácticas sobre velocidad.
 - `gateway`: API Gateway (Spring Cloud Gateway, variante WebMVC) detrás de Caddy — pendiente
 - Cada microservicio tiene su propio schema y usuario de MySQL, en la misma instancia
 
-Decisiones de la siguiente etapa (registro en `docs/adr/`; nada de esto está implementado todavía):
+Decisiones de la siguiente etapa (registro en `docs/adr/`; salvo que se indique, nada de esto está implementado todavía):
 - `workout-service` publica un evento por sesión (`CREATED`/`UPDATED`/`DELETED`) con Transactional Outbox; no hay HTTP entre servicios (ADR-0001)
 - El consumidor es idempotente y descarta eventos antiguos con `lastEventId` por sesión; reintentos limitados y Dead Letter Queue
 - Carga inicial del histórico con un endpoint protegido que escribe en la outbox
-- JWT: pasar de HS256 a RS256 antes de crear `progress-service`
+- JWT con RS256 (implementado): `workout-service` firma con la clave privada y los demás servicios validarán solo con la pública (ADR-0005)
 - Monorepo: cada servicio en su carpeta, con su workflow de CI filtrado por rutas; la configuración de plataforma pasa a la raíz
 - IA: aplazada, sin decidir
 
-Orden de implementación: RS256 → configuración a la raíz y CI → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
+Orden de implementación: RS256 (hecho) → configuración a la raíz y CI → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
 
 ### Modelo actual (workout-service)
 **Planificación (definición de rutinas):**
@@ -50,7 +50,7 @@ Orden de implementación: RS256 → configuración a la raíz y CI → `progress
 - La altura va en `UserEntity.heightCm` (cambia poco en un adulto). Pendiente: ningún endpoint la lee ni la modifica todavía.
 
 **Usuarios y seguridad:**
-- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN, heightCm opcional). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT HS256 (1 h); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
+- `UserEntity` → usuario (email único, passwordHash con `DelegatingPasswordEncoder`, displayName, `Role` USER/ADMIN, heightCm opcional). No implementa `UserDetails`: el adaptador `security/SecurityUser` lo envuelve. Login con `POST /auth/login` → JWT RS256 (1 h; claves PEM en `JWT_PRIVATE_KEY_PATH` y `JWT_PUBLIC_KEY_PATH`); el resto de endpoints exigen `Authorization: Bearer` (ver `docs/jwt.md`).
 - Protección de `/auth/**` (ver `docs/spring-security.md` § 12): el registro exige `inviteCode` = `app.auth.invite-code` (`INVITE_CODE` en prod, `gym-dev` en dev; `InviteCodeValidator`, comparación en tiempo constante, 403 si no coincide, comprobado antes que el email). `AuthRateLimitFilter` (Bucket4j + Caffeine, en memoria: una sola instancia) limita a 10 intentos por IP y minuto → 429 con `Retry-After`; la IP real llega de Caddy vía `X-Forwarded-For` con `server.forward-headers-strategy=native`. En los tests de integración que llaman a `/auth/**`, cada test usa su propia IP (`setRemoteAddr`) para no agotar el límite.
 
 **Propiedad de los datos (multiusuario):**
@@ -131,7 +131,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Comandos (desde workout-service/)
 - Levantar MySQL local: `docker compose up -d`
 - Tests: `./mvnw test`
-- Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_SECRET=$(openssl rand -base64 32) ./mvnw spring-boot:run`
+- Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem ./mvnw spring-boot:run` (claves: `docs/setup-prod.md` § 7)
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
 - Stack de producción en local (MySQL con volumen + API en `prod` + front de `../../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`). `compose.prod.yaml` solo usa imágenes de GHCR (`ghcr.io/fandikoos/fitness-api:${API_TAG}` y `fitness-web:${WEB_TAG}`) y es el del servidor; `compose.build.yaml` añade el `build:` para el PC (las imágenes publicadas son solo arm64)
 - Publicación: el job `publish` de `.github/workflows/ci.yml` (solo en push a `main`, tras `test`) construye la imagen en un runner ARM y la sube a GHCR con tags `sha-<7>` y `latest`, usando el `GITHUB_TOKEN` (sin secretos propios)
