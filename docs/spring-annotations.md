@@ -409,5 +409,5 @@ Cliente recibe: HTTP 409 + JSON { "status": 409, "error": "Conflict", ... }
 
 - `@Valid` / `@Validated` — activar Bean Validation en controllers
 - `@Value` — inyectar propiedades de `application.properties` en beans
-- `@EnableKafka` / `@KafkaListener` — cuando se integre Kafka
+- `@EnableRabbit` / `@RabbitListener` — cuando se integre RabbitMQ
 - `@CircuitBreaker` (Resilience4j) — cuando se implemente tolerancia a fallos

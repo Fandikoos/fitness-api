@@ -3,7 +3,7 @@ services:
     image: 'mysql:latest'
     environment:
       # MYSQL_DATABASE crea automáticamente este schema al arrancar el contenedor.
-      # Cada microservicio tendrá su propio schema (workout_db, analytics_db, etc.)
+      # Cada microservicio tendrá su propio schema (workout_db, progress_db, etc.)
       # dentro del mismo servidor MySQL, manteniendo aislamiento lógico de datos.
       - 'MYSQL_DATABASE=workout_db'
       - 'MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}'

@@ -509,7 +509,7 @@ qué rol, y es la opción más difícil de olvidar cuando dentro de seis meses a
 
 ¿Controller o servicio? En el servicio protegería también a cualquier otro llamante futuro de ese método,
 pero el controller es donde está el contrato HTTP (y el `@ApiResponse(403)`), así que se ve más claro qué
-endpoint está protegido. Si algún día un servicio se reutiliza desde otro sitio (un consumer de Kafka, un job),
+endpoint está protegido. Si algún día un servicio se reutiliza desde otro sitio (un consumer de RabbitMQ, un job),
 se reconsidera.
 
 ### Cómo se activa

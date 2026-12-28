@@ -124,8 +124,8 @@ la colección de Postman refleja los endpoints. ⚠️ Swagger es público en to
 **Qué es:** fiarse más de los datos de APIs de terceros u otras APIs internas que de la entrada del usuario
 (sin validar, sin timeouts, siguiendo redirecciones).
 
-**Aquí sería:** cuando `analytics-service` consuma eventos de entrenamientos desde Kafka, se fía de un `userId` del
+**Aquí sería:** cuando `progress-service` consuma eventos de entrenamientos desde RabbitMQ, se fía de un `userId` del
 mensaje sin validarlo, o un evento mal formado tumba el consumidor una y otra vez (poison pill).
 
-**Defensa:** ➖ pendiente (Kafka, gateway). Cuando llegue: validar los mensajes como si fueran requests (esquema, Bean Validation),
+**Defensa:** ➖ pendiente (RabbitMQ, gateway). Cuando llegue: validar los mensajes como si fueran requests (esquema, Bean Validation),
 dead-letter topic para los eventos inválidos, timeouts + circuit breaker (Resilience4j) en las llamadas HTTP entre servicios.
