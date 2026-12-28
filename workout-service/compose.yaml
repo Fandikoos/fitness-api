@@ -39,8 +39,13 @@ services:
       - 'SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD}'
       # Origen CORS permitido en el contenedor. Cámbialo por tu dominio en producción real.
       - 'CORS_ORIGIN=http://localhost:4200'
-      # Secreto para firmar los JWT. Se toma del entorno del host (o de un .env no versionado).
-      - 'JWT_SECRET=${JWT_SECRET}'
+      # Rutas DENTRO del contenedor de las claves RSA de los JWT (se montan en "volumes").
+      - 'JWT_PRIVATE_KEY_PATH=/run/secrets/jwt-private.pem'
+      - 'JWT_PUBLIC_KEY_PATH=/run/secrets/jwt-public.pem'
+    # Claves de desarrollo: hay que generarlas antes (docs/setup-prod.md § 7).
+    volumes:
+      - '${JWT_KEYS_DIR:-./keys}/jwt-private.pem:/run/secrets/jwt-private.pem:ro'
+      - '${JWT_KEYS_DIR:-./keys}/jwt-public.pem:/run/secrets/jwt-public.pem:ro'
     ports:
       - '8080:8080'
     # depends_on con condition: espera a que el healthcheck de MySQL pase

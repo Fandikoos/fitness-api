@@ -147,7 +147,7 @@ class AuthServiceImplTest {
                 .thenReturn(UsernamePasswordAuthenticationToken.authenticated(user, null, user.getAuthorities()));
         Instant expiresAt = Instant.parse("2026-12-02T11:00:00Z");
         Jwt jwt = Jwt.withTokenValue("token.de.prueba")
-                .header("alg", "HS256")
+                .header("alg", "RS256")
                 .subject("1")
                 .expiresAt(expiresAt)
                 .build();

@@ -100,14 +100,17 @@ Deberías ver el servicio `mysql` con estado `running`.
 
 Desde la misma carpeta `workout-service/`:
 
+La primera vez hay que generar las claves RSA que firman los tokens, en `workout-service/keys/`:
+ver [`setup-prod.md` § 7](setup-prod.md#claves-rsa-de-desarrollo).
+
 **Git Bash / WSL:**
 ```bash
-DB_USERNAME=root DB_PASSWORD=admin JWT_SECRET=$(openssl rand -base64 32) ./mvnw spring-boot:run
+DB_USERNAME=root DB_PASSWORD=admin JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem ./mvnw spring-boot:run
 ```
 
 **PowerShell:**
 ```powershell
-$env:DB_USERNAME="root"; $env:DB_PASSWORD="admin"; $env:JWT_SECRET="<salida de openssl rand -base64 32>"; ./mvnw spring-boot:run
+$env:DB_USERNAME="root"; $env:DB_PASSWORD="admin"; $env:JWT_PRIVATE_KEY_PATH="keys/jwt-private.pem"; $env:JWT_PUBLIC_KEY_PATH="keys/jwt-public.pem"; ./mvnw spring-boot:run
 ```
 
 > PowerShell no soporta la sintaxis `VAR=value comando` de Unix. Hay que asignar
@@ -149,7 +152,7 @@ application-prod.properties         <- si perfil activo = prod
 |---|---|---|
 | URL de la BD | `localhost:3307` (fija) | `${SPRING_DATASOURCE_URL}` (variable de entorno) |
 | Credenciales BD | `${DB_USERNAME}` / `${DB_PASSWORD}` | `${SPRING_DATASOURCE_USERNAME}` / `${SPRING_DATASOURCE_PASSWORD}` |
-| Secreto JWT | `${JWT_SECRET}` | `${JWT_SECRET}` |
+| Claves RSA de los JWT (rutas) | `${JWT_PRIVATE_KEY_PATH}` / `${JWT_PUBLIC_KEY_PATH}` | Las mismas variables |
 | CORS origin | `http://localhost:4200` (fijo) | `${CORS_ORIGIN}` (variable de entorno) |
 | Código de invitación del registro | `gym-dev` (fijo) | `${INVITE_CODE}` (variable de entorno) |
 | Logs SQL de Hibernate | Activados | Desactivados |

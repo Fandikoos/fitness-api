@@ -31,7 +31,7 @@ un decoder que acepta `alg: none` u otro algoritmo; tokens válidos durante mese
 
 **Defensa:**
 - Contraseñas con `DelegatingPasswordEncoder` (BCrypt), de 8 a 72 caracteres.
-- JWT HS256 fijado en `JwtConfig`, secreto desde `${JWT_SECRET}` con comprobación de ≥ 32 bytes al arrancar, caducidad de 1 h.
+- JWT RS256 fijado en `JwtConfig`, claves PEM desde rutas en variables de entorno con comprobación de ≥ 2048 bits al arrancar, caducidad de 1 h.
 - `oauth2ResourceServer().jwt()` valida firma y `exp` en cada petición; sesión STATELESS.
 - ⚠️ Sin rate limiting en el login (tarjeta de Bucket4j pendiente) y sin revocación de tokens (refresh tokens pendientes).
 
@@ -101,7 +101,7 @@ También será relevante más adelante con el gateway y las llamadas entre servi
 cabeceras que faltan.
 
 **Aquí sería:** stack traces con SQL en una respuesta 500; `allowedOrigins("*")`; todos los endpoints de actuator
-públicos (`/actuator/env` enseña las variables de entorno, incluido `JWT_SECRET`); `show-sql` en los logs de producción.
+públicos (`/actuator/env` enseña las variables de entorno, incluidas las contraseñas de la BD); `show-sql` en los logs de producción.
 
 **Defensa:** handler catch-all con mensaje genérico; orígenes CORS por perfil (`CorsProperties`);
 solo `/actuator/health` es público; `show-sql` y las estadísticas de Hibernate solo en `application-dev.properties`;

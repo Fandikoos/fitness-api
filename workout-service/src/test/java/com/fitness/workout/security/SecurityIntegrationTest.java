@@ -2,9 +2,14 @@ package com.fitness.workout.security;
 
 import com.fitness.workout.TestcontainersConfiguration;
 import com.fitness.workout.config.ApiConfig;
+import com.fitness.workout.config.JwtProperties;
 import com.fitness.workout.entity.UserEntity;
 import com.fitness.workout.repository.UserRepository;
 import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,19 +20,25 @@ import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -102,6 +113,9 @@ class SecurityIntegrationTest {
     private JwtEncoder jwtEncoder;
 
     @Autowired
+    private JwtProperties jwtProperties;
+
+    @Autowired
     private JwtAuthenticationConverter jwtAuthenticationConverter;
 
     // =========================================================================
@@ -148,7 +162,7 @@ class SecurityIntegrationTest {
         String token = registerAndLogin("dani@a.com", "12345678");
 
         // El ataque típico: decodificar el payload, cambiar USER por ADMIN y volver a codificarlo,
-        // dejando la firma original. Como el atacante no tiene JWT_SECRET, no puede recalcularla.
+        // dejando la firma original. Como el atacante no tiene la clave privada, no puede recalcularla.
         String[] parts = token.split("\\.");
         String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
         String tamperedPayload = Base64.getUrlEncoder().withoutPadding()
@@ -164,22 +178,43 @@ class SecurityIntegrationTest {
 
     @Test
     void should_return401_when_tokenIsExpired() throws Exception {
-        // Se firma un token válido (misma clave, HS256) pero que caducó hace una hora.
+        // Se firma un token válido (misma clave, RS256) pero que caducó hace una hora.
         // JwtTimestampValidator tolera 60 s de desfase de reloj; una hora queda muy fuera.
         Instant issuedAt = Instant.now().minus(Duration.ofHours(2));
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .subject("1")
-                .claim("roles", List.of("USER"))
-                .issuedAt(issuedAt)
-                .expiresAt(issuedAt.plus(Duration.ofHours(1)))
-                .build();
         String expiredToken = jwtEncoder.encode(JwtEncoderParameters.from(
-                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+                JwsHeader.with(SignatureAlgorithm.RS256).build(), adminClaims(issuedAt))).getTokenValue();
 
-        mockMvc.perform(get(PROGRAMS_URL).header(HttpHeaders.AUTHORIZATION, "Bearer " + expiredToken))
-                .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.status").value(401))
-                .andExpect(jsonPath("$.message").value("El token no es válido o ha caducado"));
+        assertTokenIsRejected(expiredToken);
+    }
+
+    @Test
+    void should_return401_when_tokenIsSignedWithAnotherPrivateKey() throws Exception {
+        // Un atacante puede generarse su propio par RSA, pero su firma no cuadra con nuestra pública.
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair attackerKeys = generator.generateKeyPair();
+        RSAKey attackerJwk = new RSAKey.Builder((RSAPublicKey) attackerKeys.getPublic())
+                .privateKey(attackerKeys.getPrivate())
+                .build();
+        String forgedToken = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(attackerJwk)))
+                .encode(JwtEncoderParameters.from(
+                        JwsHeader.with(SignatureAlgorithm.RS256).build(), adminClaims(Instant.now())))
+                .getTokenValue();
+
+        assertTokenIsRejected(forgedToken);
+    }
+
+    @Test
+    void should_return401_when_tokenIsSignedWithHs256UsingPublicKey() throws Exception {
+        // Algorithm confusion: la pública la conoce cualquiera. Si el servidor se fiara del "alg" de
+        // la cabecera, la usaría como secreto HMAC y este token de ADMIN sería válido (docs/jwt.md § 5).
+        SecretKeySpec publicKeyAsSecret = new SecretKeySpec(jwtProperties.publicKey().getEncoded(), "HmacSHA256");
+        String forgedToken = new NimbusJwtEncoder(new ImmutableSecret<>(publicKeyAsSecret))
+                .encode(JwtEncoderParameters.from(
+                        JwsHeader.with(MacAlgorithm.HS256).build(), adminClaims(Instant.now())))
+                .getTokenValue();
+
+        assertTokenIsRejected(forgedToken);
     }
 
     @Test
@@ -352,7 +387,7 @@ class SecurityIntegrationTest {
         assertThat(jwt.getSubject()).isEqualTo(userId.toString());
         assertThat(jwt.getClaimAsString("email")).isEqualTo("dani@a.com");
         assertThat(jwt.getClaimAsStringList("roles")).containsExactly("USER");
-        assertThat(jwt.getHeaders()).containsEntry("alg", "HS256");
+        assertThat(jwt.getHeaders()).containsEntry("alg", "RS256");
         // exp - iat = app.jwt.expiration (1h).
         assertThat(Duration.between(jwt.getIssuedAt(), jwt.getExpiresAt())).isEqualTo(Duration.ofHours(1));
     }
@@ -424,6 +459,23 @@ class SecurityIntegrationTest {
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    // Claims correctos y vigentes 1 h desde issuedAt: si el token se rechaza, es por la firma o la fecha.
+    private static JwtClaimsSet adminClaims(Instant issuedAt) {
+        return JwtClaimsSet.builder()
+                .subject("1")
+                .claim("roles", List.of("ADMIN"))
+                .issuedAt(issuedAt)
+                .expiresAt(issuedAt.plus(Duration.ofHours(1)))
+                .build();
+    }
+
+    private void assertTokenIsRejected(String token) throws Exception {
+        mockMvc.perform(get(PROGRAMS_URL).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("El token no es válido o ha caducado"));
+    }
 
     // JSON escrito a mano para que el test muestre exactamente lo que envía un cliente.
     private ResultActions register(String email, String password) throws Exception {

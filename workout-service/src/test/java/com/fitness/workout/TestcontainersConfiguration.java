@@ -7,7 +7,10 @@ import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
-import java.security.SecureRandom;
+import java.security.Key;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
 @TestConfiguration(proxyBeanMethods = false)
@@ -20,20 +23,30 @@ public class TestcontainersConfiguration {
 	}
 
 	/**
-	 * Secreto JWT para los tests, generado al azar en cada ejecución.
+	 * Par de claves RSA para los tests, generado en cada ejecución.
 	 *
-	 * application.properties exige app.jwt.secret=${JWT_SECRET}, y en los tests no hay esa
-	 * variable de entorno. En vez de versionar un secreto "de test" (que acaba copiándose a
-	 * otros sitios), DynamicPropertyRegistrar añade la propiedad al Environment antes de que
-	 * se cree JwtProperties. Los tests firman y validan con la misma clave, así que da igual
-	 * cuál sea mientras tenga 256 bits.
+	 * application.properties espera las rutas de los PEM en variables de entorno que en los tests no
+	 * existen. En vez de versionar claves "de test" (que acaban copiándose a otros sitios),
+	 * DynamicPropertyRegistrar añade las propiedades antes de que se cree JwtProperties.
+	 * Spring Security admite una ruta o, como aquí, el propio texto del PEM.
 	 */
 	@Bean
-	DynamicPropertyRegistrar jwtSecretProperty() {
-		byte[] key = new byte[32];
-		new SecureRandom().nextBytes(key);
-		String secret = Base64.getEncoder().encodeToString(key);
-		return registry -> registry.add("app.jwt.secret", () -> secret);
+	DynamicPropertyRegistrar jwtKeyProperties() throws NoSuchAlgorithmException {
+		KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+		generator.initialize(2048);
+		KeyPair keyPair = generator.generateKeyPair();
+		// getEncoded() ya devuelve PKCS#8 (privada) y X.509 (pública), los formatos que lee Spring.
+		String privatePem = toPem("PRIVATE KEY", keyPair.getPrivate());
+		String publicPem = toPem("PUBLIC KEY", keyPair.getPublic());
+		return registry -> {
+			registry.add("app.jwt.private-key", () -> privatePem);
+			registry.add("app.jwt.public-key", () -> publicPem);
+		};
+	}
+
+	private static String toPem(String type, Key key) {
+		String base64 = Base64.getMimeEncoder().encodeToString(key.getEncoded());
+		return "-----BEGIN %s-----\n%s\n-----END %s-----\n".formatted(type, base64, type);
 	}
 
 }

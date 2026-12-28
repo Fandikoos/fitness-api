@@ -4,7 +4,7 @@ Cómo funciona el login con token y por qué está montado así. Complementa a
 [`spring-security.md`](spring-security.md), que cubre lo general (cadena de filtros, 401/403,
 contraseñas, CORS, CSRF). Cada sección se puede leer por separado.
 
-> **Estado actual:** `POST /auth/login` devuelve un JWT firmado con **HS256** que caduca en **1 h**.
+> **Estado actual:** `POST /auth/login` devuelve un JWT firmado con **RS256** que caduca en **1 h**.
 > El resto de endpoints exigen `Authorization: Bearer <token>`. Sin refresh tokens (ver sección 12).
 
 ---
@@ -55,7 +55,7 @@ Authorization: Basic ZGFuaUBhLmNvbToxMjM0NTY3OA==     ← base64("dani@a.com:123
 Tres trozos en **Base64URL** separados por puntos: `header.payload.firma`.
 
 ```
-eyJhbGciOiJIUzI1NiJ9 . eyJzdWIiOiIxIiwiZW1haWwiOiJkYW5pQGEuY29tIiwicm9sZXMiOlsiVVNFUiJdLC4uLn0 . 7Xk2…Qw
+eyJhbGciOiJSUzI1NiJ9 . eyJzdWIiOiIxIiwiZW1haWwiOiJkYW5pQGEuY29tIiwicm9sZXMiOlsiVVNFUiJdLC4uLn0 . 7Xk2…Qw
 └────── header ─────┘   └──────────────────────────── payload ─────────────────────────────┘   └ firma ┘
 ```
 
@@ -63,7 +63,7 @@ Decodificado:
 
 ```json
 // HEADER: con qué algoritmo se firmó
-{ "alg": "HS256" }
+{ "alg": "RS256" }
 
 // PAYLOAD: los "claims", datos sobre el usuario
 {
@@ -74,7 +74,7 @@ Decodificado:
   "exp":   1764688400          // expiration: cuándo caduca (iat + 3600 = 1 h)
 }
 
-// FIRMA = HMAC-SHA256( clave = JWT_SECRET,  datos = header + "." + payload )
+// FIRMA = RSA-SHA256( clave PRIVADA,  datos = header + "." + payload )
 ```
 
 | Claim | Qué es | Por qué así |
@@ -95,69 +95,71 @@ Decodificado:
 Un atacante coge su propio token, cambia `"roles":["USER"]` por `"roles":["ADMIN"]` y lo vuelve a codificar:
 
 ```
-payload original  →  HMAC(secreto, …) = 7Xk2…Qw   ← la firma que va en el token
-payload editado   →  HMAC(secreto, …) = pR9a…Lm   ← la firma que DEBERÍA tener
+payload original  →  firmar(privada, …) = 7Xk2…Qw   ← la firma que va en el token
+payload editado   →  firmar(privada, …) = pR9a…Lm   ← la firma que DEBERÍA tener
 ```
 
-No puede calcular la firma nueva porque **no tiene `JWT_SECRET`**. Deja la vieja, el servidor
-recalcula, no coincide → **401**. Esto está cubierto por el test `should_return401_when_tokenPayloadIsTampered`.
+No puede calcular la firma nueva porque **no tiene la clave privada**. Deja la vieja, el servidor la
+comprueba con la clave pública, no cuadra → **401**. Esto está cubierto por el test
+`should_return401_when_tokenPayloadIsTampered`.
 
-### ¿Y si alguien roba el `JWT_SECRET`?
+### ¿Y si alguien roba una clave?
 
-Es el peor caso: puede **fabricar** tokens válidos de **cualquier** usuario, incluido uno con
-`roles: ["ADMIN"]`, y el servidor los aceptaría como legítimos. Es como robar la máquina que pone
-los sellos del festival.
+- **La pública:** no pasa nada. Solo sirve para comprobar firmas, no para crearlas.
+- **La privada:** es el peor caso. Puede **fabricar** tokens válidos de **cualquier** usuario, incluido
+  uno con `roles: ["ADMIN"]`. Es como robar la máquina que pone los sellos del festival.
 
-**Cómo recuperarse:** cambiar el secreto. Todos los tokens emitidos dejan de valer a la vez (la firma
-ya no cuadra con la clave nueva) y todo el mundo tiene que volver a hacer login. Después, averiguar
-cómo se filtró.
+**Cómo recuperarse:** generar un par nuevo. Todos los tokens emitidos dejan de valer a la vez y todo el
+mundo tiene que volver a hacer login. Después, averiguar cómo se filtró.
 
 ---
 
-## 4. El secreto (`JWT_SECRET`)
+## 4. Las claves RSA
 
 ```properties
 # application.properties
-app.jwt.secret=${JWT_SECRET}      # siempre por variable de entorno
-app.jwt.expiration=1h             # Duration: 1h, 15m, 30s…
+app.jwt.private-key=file:${JWT_PRIVATE_KEY_PATH}   # firma
+app.jwt.public-key=file:${JWT_PUBLIC_KEY_PATH}     # valida
+app.jwt.expiration=1h                              # Duration: 1h, 15m, 30s…
 ```
 
-Lo lee el record `JwtProperties` (`@ConfigurationProperties(prefix = "app.jwt")`), igual que `CorsProperties`.
+Las propiedades son **rutas**, no las claves. El record `JwtProperties` las declara como
+`RSAPrivateKey` y `RSAPublicKey`, y Spring Security (`RsaKeyConverters`) lee el PEM y lo convierte.
+`file:` indica un fichero del disco; sin ese prefijo, lo buscaría dentro del JAR.
 
 | Requisito | Por qué |
 |---|---|
-| **32 bytes aleatorios** en Base64 (`openssl rand -base64 32`) | HS256 exige ≥ 256 bits. Y debe ser aleatorio: una frase como `mi-secreto-123` se rompe por fuerza bruta **offline** con cualquier token robado |
-| **Por variable de entorno**, también en dev | Con el secreto se fabrican tokens de cualquiera. Nunca en ficheros versionados (regla de `CLAUDE.md`) |
-| **Comprobado al arrancar** (`@Validated` + longitud en `JwtConfig`) | *Fail fast*: si falta o es corto, la app no arranca y dice cómo generarlo, en vez de fallar en el primer login con un error críptico |
+| **2048 bits** como mínimo | Es lo que exige RS256 |
+| Privada en **PKCS#8** (`BEGIN PRIVATE KEY`), pública en **X.509** (`BEGIN PUBLIC KEY`) | Son los formatos que lee Spring (ver `setup-prod.md` § 7) |
+| **Fuera del repositorio y de la imagen**, también en dev | Con la privada se fabrican tokens de cualquiera |
+| **Comprobadas al arrancar** (`@Validated` + tamaño y pareja en `JwtConfig`) | *Fail fast*: si falta una, es corta o no son del mismo par, la app no arranca, en vez de fallar en el login |
 
-Dónde se configura según cómo arranques:
+Cómo generarlas: `setup-prod.md` § 7 (PC) y `runbook-servidor.md` § 11.10 (servidor). Dónde se
+configuran según cómo arranques:
 
 | Arranque | Dónde va |
 |---|---|
-| IntelliJ (configuración "backend dev") | *Run → Edit Configurations → Environment variables* |
-| Terminal | `$env:JWT_SECRET="..."` (PowerShell) o `JWT_SECRET=... ./mvnw spring-boot:run` |
-| Docker Compose | `.env` (no versionado) → `compose.yaml` lo pasa al contenedor |
-| Tests | Ninguno: `TestcontainersConfiguration` genera uno **aleatorio** en cada ejecución con `DynamicPropertyRegistrar` |
+| IntelliJ (configuración "backend dev") | *Run → Edit Configurations → Environment variables*: `JWT_PRIVATE_KEY_PATH` y `JWT_PUBLIC_KEY_PATH`, mejor con la ruta **absoluta** (la relativa depende del *working directory*) |
+| Terminal | Las dos variables, con ruta relativa a `workout-service/` (ver `setup-local.md`) |
+| Docker Compose | `JWT_KEYS_DIR` en el `.env` → Compose monta los dos ficheros y pasa sus rutas al contenedor |
+| Tests | Ninguno: `TestcontainersConfiguration` genera un par **nuevo** en cada ejecución con `DynamicPropertyRegistrar` |
 
 > 💡 Spring Boot **no lee el `.env`** por sí solo: eso lo hace Docker Compose.
-> Si en dev cambias el secreto en cada arranque, los tokens anteriores dejan de valer (es justo la
-> "recuperación" de la sección 3).
 
 ---
 
-## 5. Encoder y decoder: las dos caras de la misma clave
+## 5. Encoder y decoder: cada uno con su clave
 
-HS256 es **simétrico**: la **misma** clave firma y verifica.
+RS256 es **asimétrico**: una clave firma y la otra verifica.
 
 ```
-                      JWT_SECRET (32 bytes aleatorios)
-                                  │
-                ┌─────────────────┴─────────────────┐
-                ▼                                   ▼
-          JwtEncoder                           JwtDecoder
-     "la máquina de pulseras"           "el de seguridad del escenario"
-   se usa 1 vez: en el login              se usa en CADA petición
-   lo llama JwtTokenProvider              lo llama Spring (resource server)
+     par completo (privada + pública)          solo la pública
+                  │                                   │
+                  ▼                                   ▼
+             JwtEncoder                          JwtDecoder
+      "la máquina de pulseras"          "el de seguridad del escenario"
+     se usa 1 vez: en el login             se usa en CADA petición
+     lo llama JwtTokenProvider             lo llama Spring (resource server)
 ```
 
 ### `JwtEncoder`: firma al emitir
@@ -173,30 +175,44 @@ JwtClaimsSet claims = JwtClaimsSet.builder()
         .expiresAt(now.plus(jwtProperties.expiration()))
         .build();
 
-JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();   // ← ¡imprescindible!
+JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).build();
 return jwtEncoder.encode(JwtEncoderParameters.from(header, claims));
 ```
 
-> ⚠️ **La trampa típica:** sin `JwsHeader.with(MacAlgorithm.HS256)`, `NimbusJwtEncoder` asume
-> RS256, busca una clave RSA, no la encuentra y falla con *"Failed to select a JWK signing key"*,
-> un error que no dice nada de lo que realmente pasa.
+En `JwtConfig`, el par se mete en un `RSAKey`, que es un **JWK** (*JSON Web Key*): el formato con el que
+Nimbus, la librería que firma por debajo, maneja las claves. Con `ImmutableJWKSet` se le da una lista
+fija de claves, aquí de una sola.
 
 ### `JwtDecoder`: valida al recibir
 
 Lo usa **Spring solo**: `oauth2ResourceServer().jwt()` busca un bean de tipo `JwtDecoder`. Comprueba:
 
-1. **La firma** cuadra con `JWT_SECRET`.
-2. **El algoritmo** es HS256 (lo fijamos con `.macAlgorithm(MacAlgorithm.HS256)`).
+1. **La firma** cuadra con la clave pública.
+2. **El algoritmo** es RS256 (lo fijamos con `.signatureAlgorithm(SignatureAlgorithm.RS256)`).
 3. **`exp`** no ha pasado (`JwtTimestampValidator`, con **60 s** de tolerancia por desfase de reloj).
+
+### Por qué se fija el algoritmo: *algorithm confusion*
+
+La cabecera `alg` la escribe quien envía el token, así que no es de fiar. Si el servidor la obedeciera:
+
+```
+Atacante: conoce la clave PÚBLICA (la conoce cualquiera)
+  1. escribe un token con roles ["ADMIN"] y cabecera {"alg":"HS256"}
+  2. lo firma con HMAC, usando la clave pública como si fuera un secreto
+Servidor ingenuo: "pone HS256 → HMAC con mi clave (la pública)" → cuadra → ¡ADMIN!
+```
+
+Con el algoritmo fijado, el decoder rechaza cualquier token que no sea RS256 sin llegar a mirar la firma.
+Lo cubre el test `should_return401_when_tokenIsSignedWithHs256UsingPublicKey`.
 
 ### Por qué son beans
 
 1. **Spring los busca por tipo.** Igual que el `PasswordEncoder`: al ser beans, el resource server los encuentra sin que se los pases.
-2. **Se crean una vez.** Decodificar el Base64 y montar los validadores se hace al arrancar. Son *thread-safe*.
+2. **Se crean una vez.** Preparar las claves y montar los validadores se hace al arrancar. Son *thread-safe*.
 3. **Inyección y tests.** `JwtTokenProvider` recibe el encoder por constructor; en un test unitario se mockea.
 
-**Por qué la `SecretKey` NO es un bean:** si lo fuera, cualquier clase podría inyectarla. Como
-método privado de `JwtConfig`, solo la ven el encoder y el decoder.
+**Por qué el par de claves NO es un bean:** `rsaKey()` es un método privado de `JwtConfig` para no
+publicar la clave privada como una pieza más que inyectar.
 
 ### Por qué están en `JwtConfig` y no en `SecurityConfig`
 
@@ -204,8 +220,6 @@ A Spring le da igual: encuentra los `@Bean` en cualquier `@Configuration`. Es or
 
 - `SecurityConfig` → **qué** rutas se protegen y con qué filtros.
 - `JwtConfig` + `JwtProperties` → **cómo** se firman y validan los tokens (mismo patrón que `CorsConfig` + `CorsProperties`).
-
-Si algún día se cambia a RS256 (sección 12), solo se toca `JwtConfig`.
 
 ---
 
@@ -227,7 +241,7 @@ AuthServiceImpl.login()
   │      ✓ → Authentication con un SecurityUser como principal      │
   ▼                                                                  │
 JwtTokenProvider.generateToken(user)                                 │
-  │ claims (sub, email, roles, iat, exp) + cabecera HS256            │
+  │ claims (sub, email, roles, iat, exp) + cabecera RS256            │
   │ → jwtEncoder.encode()                                            │
   ▼                                                                  ▼
 200 {"accessToken":"eyJ…","expiresAt":"…"}          GlobalExceptionHandler → 401 ErrorResponse
@@ -266,7 +280,7 @@ BearerTokenAuthenticationFilter                  ← sustituye a BasicAuthentica
 JwtAuthenticationProvider
   │ 2. jwtDecoder.decode(token)                   ◄── NUESTRO BEAN (JwtConfig)
   │      ├─ ¿firma correcta?    ✗ ┐
-  │      ├─ ¿HS256?             ✗ ├─→ InvalidBearerTokenException → entry point → 401
+  │      ├─ ¿RS256?             ✗ ├─→ InvalidBearerTokenException → entry point → 401
   │      └─ ¿exp en el futuro?  ✗ ┘
   │ 3. jwtAuthenticationConverter.convert(jwt)    ◄── NUESTRO BEAN (JwtConfig)
   │      roles ["USER"] → ROLE_USER,  name = sub ("1")
@@ -398,10 +412,10 @@ curl -i http://localhost:8080/api/workout-service/programs
 
 | Experimento | Resultado esperado |
 |---|---|
-| Pega el token en [jwt.io](https://jwt.io) | Ves `sub`, `email`, `roles`, `iat`, `exp` **sin saber el secreto** |
+| Pega el token en [jwt.io](https://jwt.io) | Ves `sub`, `email`, `roles`, `iat`, `exp` **sin tener ninguna clave**. La cabecera dice `RS256` y, si pegas `keys/jwt-public.pem`, verifica la firma |
 | Cambia una letra del payload y repite la petición | 401 "El token no es válido o ha caducado" |
 | Pon `app.jwt.expiration=1m`, espera 2 minutos y repite | 401 (recuerda los 60 s de tolerancia) |
-| Reinicia la app con **otro** `JWT_SECRET` y usa el token viejo | 401: la firma ya no cuadra |
+| Genera **otro par** de claves, reinicia y usa el token viejo | 401: la firma ya no cuadra |
 | `curl -u dani@a.com:12345678 …` (HTTP Basic) | 401: Basic ya no se acepta |
 
 ---
@@ -410,12 +424,14 @@ curl -i http://localhost:8080/api/workout-service/programs
 
 | Test | Qué demuestra |
 |---|---|
-| Login correcto | El token se valida con el **mismo `JwtDecoder`** de la API: `sub`, `email`, `roles`, `alg=HS256`, `exp - iat = 1h` |
+| Login correcto | El token se valida con el **mismo `JwtDecoder`** de la API: `sub`, `email`, `roles`, `alg=RS256`, `exp - iat = 1h` |
 | Login con contraseña mala / email inexistente | Mismo 401 y mismo mensaje |
 | `.with(jwt())` → 200 | Usuario autenticado "como si" trajera un JWT válido, sin firmar nada (equivalente JWT de `@WithMockUser`) |
 | Registro → login → `Bearer` → 200 | Flujo real de punta a punta |
 | Payload manipulado → 401 | La firma no cuadra (sección 3) |
 | Token caducado → 401 | Firmado con la clave buena vía `JwtEncoder`, pero con `exp` hace una hora |
+| Firmado con otra clave privada → 401 | Generarse un par RSA propio no sirve de nada |
+| HS256 firmado con la clave pública → 401 | El algoritmo está fijado: no hay *algorithm confusion* (sección 5) |
 | HTTP Basic → 401 | La contraseña solo viaja en el login |
 | Converter | `ROLE_USER` + `FACTOR_BEARER` y `getName()` = id |
 | `/v3/api-docs` | Esquema bearer en Swagger y login/registro sin candado |
@@ -523,7 +539,7 @@ Con `STATELESS`, al acabar la petición el contexto se vacía: la siguiente empi
 El decoder no consulta la BD, así que no hay forma de "invalidar" **un** token concreto: un logout
 en el front solo borra el token de su memoria; quien tenga una copia puede usarla hasta `exp`.
 Opciones si hiciera falta: vida más corta, una lista negra en BD/Redis (pierde la ventaja de no
-consultar nada) o cambiar el secreto (invalida **todos**).
+consultar nada) o cambiar el par de claves (invalida **todos**).
 
 ### Refresh tokens (fuera de alcance, a propósito)
 
@@ -547,14 +563,17 @@ para ese endpoint). Para aprender y sin front todavía, 1 h y volver a hacer log
 
 ### HS256 vs RS256
 
-| | HS256 (el nuestro) | RS256 |
+Hasta diciembre de 2026 los tokens se firmaban con HS256. El cambio está decidido en el ADR-0005.
+
+| | HS256 (antes) | RS256 (ahora) |
 |---|---|---|
 | Claves | **Un secreto** que firma y valida | **Par**: privada firma, pública valida |
 | Quién puede emitir | Cualquiera que pueda validar | Solo quien tiene la privada |
-| Cuándo compensa | Un solo servicio emite y valida | Otros servicios (p. ej. el **API Gateway** del roadmap) deben validar **sin poder emitir** |
+| Cuándo compensa | Un solo servicio emite y valida | Otros servicios (`progress-service`, el gateway) deben validar **sin poder emitir** |
 
-Con RS256, si se filtra la clave de un validador (la pública), no pasa nada: es pública. El cambio
-se haría solo en `JwtConfig`.
+**Siguiente paso posible: JWKS.** Un endpoint que publica las claves públicas, para que los demás
+servicios las descarguen solos. Permite rotar claves sin reconfigurar nada, pero hace que todos dependan
+de ese endpoint; por eso el ADR lo descarta de momento.
 
 ### Dónde guardará el token Angular
 

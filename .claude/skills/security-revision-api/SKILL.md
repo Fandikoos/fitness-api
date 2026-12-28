@@ -36,8 +36,8 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
 - 🚩 Señales de alarma:
   - Una entrada nueva en `PUBLIC_PATHS` o un `permitAll()` nuevo sin un comentario que explique por qué debe ser público.
   - Un comodín demasiado amplio (`"/api/**"`, `"/actuator/**"` en vez de `/actuator/health`).
-  - Cambios en `JwtConfig` / `JwtTokenProvider` que relajen la validación: algoritmo distinto de `MacAlgorithm.HS256`
-    fijado, secreto que no sale de `${JWT_SECRET}`, quitar la comprobación de 32 bytes, caducidad mayor de `1h`.
+  - Cambios en `JwtConfig` / `JwtTokenProvider` que relajen la validación: algoritmo distinto de `SignatureAlgorithm.RS256`
+    fijado, claves que no salen de `${JWT_PRIVATE_KEY_PATH}` / `${JWT_PUBLIC_KEY_PATH}`, quitar la comprobación de 2048 bits, caducidad mayor de `1h`.
   - Cambiar `csrf`, o pasar el JWT a una cookie (entonces hay que reactivar CSRF — `docs/spring-security.md § 1`).
   - Un servicio que llama a `currentUser.idUser()` desde un endpoint público (lanza `IllegalStateException` → 500).
 
@@ -131,10 +131,11 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
 
 ## S8 · Secretos y configuración — API8
 
-- Secretos solo por variable de entorno: `${JWT_SECRET}`, `${DB_PASSWORD}`, `${SPRING_DATASOURCE_PASSWORD}`.
+- Secretos solo por variable de entorno: `${DB_PASSWORD}`, `${SPRING_DATASOURCE_PASSWORD}`. Las claves RSA de los JWT, como ficheros
+  `.pem` fuera del repositorio; en la configuración solo va su ruta.
 - Los orígenes CORS salen de `app.cors.allowed-origins` (`CorsProperties`); en prod, de `${CORS_ORIGIN}`.
 - 🚩 Señales de alarma: un secreto, contraseña o token literal en `.java`, `.properties`, `compose.yaml`, tests o en la
-  colección de Postman; un valor por defecto para un secreto (`${JWT_SECRET:changeme}`); `allowedOrigins("*")` junto con
+  colección de Postman; un valor por defecto para un secreto (`${DB_PASSWORD:changeme}`); `allowedOrigins("*")` junto con
   credenciales; exponer endpoints nuevos de actuator (`management.endpoints.web.exposure.include=*`).
 
 ## S9 · Consumo de recursos — API4

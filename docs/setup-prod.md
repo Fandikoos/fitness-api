@@ -572,14 +572,14 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 |---|---|
 | `MYSQL_ROOT_PASSWORD` | Contraseña de root de MySQL (la app no la usa) |
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout` (la que usa la app) |
-| `JWT_SECRET` | Firma de los tokens (`openssl rand -base64 32`) |
+| `JWT_SECRET` | Ya no firma los tokens; se mantiene para el rollback a versiones sin RS256 (`openssl rand -base64 32`) |
 | `INVITE_CODE` | Código que exige el registro (`openssl rand -base64 12`; ver `spring-security.md` § 12) |
 | `JWT_KEYS_DIR` | Carpeta con las claves RSA de los JWT (`./keys` en el PC; ver abajo) |
 | `CORS_ORIGIN` | Opcional (por defecto `http://localhost:4200`) |
 
 ### Claves RSA de desarrollo
 
-Las necesita `compose.prod.yaml` (ADR-0005), aunque la app todavía firma con `JWT_SECRET`. Se generan
+Las usa la app para firmar y validar los tokens (ADR-0005), también con `./mvnw spring-boot:run`. Se generan
 una vez **antes** de levantar el stack y no se suben a git (`*.pem` en el `.gitignore`):
 
 ```bash
