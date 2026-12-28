@@ -22,7 +22,7 @@ del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 y § 8.
 8. [Docker](#8-docker)
 9. [Dominio con DuckDNS](#9-dominio-con-duckdns)
 10. [Comprobaciones](#10-comprobaciones)
-11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos)
+11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos y § 11.10: claves RSA de los JWT)
 12. [Backups y monitorización](#12-backups-y-monitorización)
 13. [Despliegue automático (CI/CD)](#13-despliegue-automático-cicd)
 14. [Problemas conocidos](#14-problemas-conocidos)
@@ -523,6 +523,7 @@ MYSQL_ROOT_PASSWORD=$(openssl rand -base64 32)
 WORKOUT_DB_PASSWORD=$(openssl rand -base64 32)
 JWT_SECRET=$(openssl rand -base64 48)
 INVITE_CODE=$(openssl rand -base64 12)
+JWT_KEYS_DIR=/etc/fitness/jwt
 SITE_ADDRESS=forja-gym.duckdns.org
 CORS_ORIGIN=https://forja-gym.duckdns.org
 COMPOSE_FILE=compose.prod.yaml
@@ -539,6 +540,8 @@ ls -l .env       # debe mostrar -rw-------
 - `INVITE_CODE` es más corto (12 bytes → 16 caracteres) porque hay que dárselo a personas. Con el
   límite de 10 intentos por minuto, adivinarlo es imposible en la práctica. Lo ves con
   `grep INVITE_CODE .env`.
+- `JWT_KEYS_DIR` es la carpeta de las claves RSA. En un servidor nuevo hay que generarlas **antes** del
+  primer `up` (§ 11.10, paso 1).
 - `SITE_ADDRESS` le dice a Caddy el dominio. Al ver un dominio real, Caddy activa HTTPS solo.
 - `COMPOSE_FILE` es una comodidad: Compose lo lee del `.env` y así basta con escribir
   `docker compose ps` en vez de `docker compose -f compose.prod.yaml ps`.
@@ -704,6 +707,7 @@ cuántos da por semana, así que mejor el método de arriba.
 |---|---|
 | Un contenedor no pasa de `(health: starting)` o aparece como `Restarting` | `docker compose logs --tail 100 <servicio>`: el error suele estar al final |
 | `api` falla al arrancar | Normalmente es la conexión con MySQL o una variable que falta en el `.env`. Si falta una variable, Compose avisa con "Falta ... en el .env". |
+| `bind source path does not exist: .../jwt-private.pem` | Falta la clave o `JWT_KEYS_DIR` apunta a otra carpeta (§ 11.10) |
 | La web no carga o el navegador da un error de certificado | `docker compose logs caddy`. Comprobar que el dominio apunta a la IP (`Resolve-DnsName forja-gym.duckdns.org` en el PC). |
 | La web carga pero las acciones fallan | `docker compose logs -f api` mientras se repite la acción en la web |
 | Todo parece colgado | `docker stats --no-stream`: memoria y CPU de cada contenedor |
@@ -765,6 +769,70 @@ por la conexión SSH hasta el servidor, y de ahí a MySQL.
 
 Ctrl+C cierra el túnel. La IP del contenedor puede cambiar si se recrea (`down`/`up`, al
 actualizar): si deja de conectar, repetir el paso 1.
+
+### 11.10 Claves RSA de los JWT
+
+El ADR-0005 cambia la firma de los tokens a RS256, con dos claves: la **privada** firma y la
+**pública** solo valida. Aquí se dejan listas las claves y el contenedor; la app sigue usando
+`JWT_SECRET` (HS256), que **no se quita**.
+
+> ⚠️ El orden importa. `compose.prod.yaml` exige `JWT_KEYS_DIR` y los dos ficheros. Si se hace
+> `git pull` antes de los pasos 1 y 2, fallan todos los `docker compose` de esa carpeta, también
+> los del despliegue automático y los del backup nocturno.
+
+**Paso 1. Generar las claves**, en el servidor y fuera del clon del repo:
+
+```bash
+sudo install -d -m 755 /etc/fitness/jwt   # crea la carpeta, con dueño root
+sudo openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /etc/fitness/jwt/jwt-private.pem
+sudo openssl pkey -in /etc/fitness/jwt/jwt-private.pem -pubout -out /etc/fitness/jwt/jwt-public.pem
+
+# Dueño = UID del usuario "app" del contenedor (Dockerfile). No hace falta que exista en el servidor.
+sudo chown 10001:10001 /etc/fitness/jwt/jwt-private.pem
+sudo chmod 400 /etc/fitness/jwt/jwt-private.pem   # solo la lee su dueño, y nadie la modifica
+sudo chmod 444 /etc/fitness/jwt/jwt-public.pem    # la pública la puede leer cualquiera
+
+ls -ln /etc/fitness/jwt
+#   -r-------- 1 10001 10001 ... jwt-private.pem
+#   -r--r--r-- 1     0     0 ... jwt-public.pem
+head -n 1 /etc/fitness/jwt/jwt-private.pem        # sin sudo: Permission denied
+```
+
+Guardar una copia de la privada en el **gestor de contraseñas** (`sudo cat` y copiar el bloque
+entero, con las líneas `BEGIN` y `END`). La pública se puede volver a sacar de la privada.
+
+**Paso 2. Decirle a Compose dónde están:**
+
+```bash
+cd ~/fitness-app/fitness-api/workout-service
+echo 'JWT_KEYS_DIR=/etc/fitness/jwt' >> .env
+tail -c 200 .env | grep JWT_KEYS_DIR      # debe salir sola en su línea
+```
+
+**Paso 3. Hacer el merge** y esperar a que termine el despliegue automático (§ 13). Ese despliegue
+trae la imagen con el UID fijo, pero **no** el Compose nuevo: la CI no hace `git pull` en el servidor.
+
+**Paso 4. Aplicar el Compose nuevo:**
+
+```bash
+git pull
+docker compose config --quiet && docker compose up -d --wait api   # valida y recrea el API
+```
+
+**Paso 5. Comprobar:**
+
+```bash
+docker compose exec api id
+#   uid=10001(app) gid=10001(app) groups=10001(app)
+docker compose exec api head -n 1 /run/secrets/jwt-private.pem
+#   -----BEGIN PRIVATE KEY-----
+docker compose ps                         # api en (healthy); y probar un login en la web
+```
+
+- Si `head` da *Permission denied*, el dueño del fichero no coincide con el UID del contenedor:
+  comparar `ls -ln /etc/fitness/jwt` con `docker compose exec api id`.
+- Al sustituir una clave hay que recrear el contenedor (`docker compose up -d --force-recreate api`):
+  el montaje apunta al fichero antiguo, no a su nombre.
 
 ---
 

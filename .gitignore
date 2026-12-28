@@ -8,3 +8,6 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# Claves (RSA para firmar los JWT): nunca al repositorio, ni siquiera las de desarrollo (ADR-0005)
+*.pem
