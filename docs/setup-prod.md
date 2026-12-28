@@ -75,7 +75,7 @@ Fichero `workout-service/.dockerignore`, con la misma sintaxis que `.gitignore`:
 
 | Patrón | Por qué se excluye |
 |---|---|
-| `.env`, `*.env` | Secretos. **Nunca** en una imagen. |
+| `.env`, `*.env`, `**/*.pem` | Secretos y claves. **Nunca** en una imagen. |
 | `target/` | La imagen compila su propio JAR en la etapa `build`; el de tu PC sobra (y podría estar desactualizado). |
 | `.git`, `.idea`, `.vscode`, `.claude` | Metadatos de herramientas, inútiles en producción. |
 | `Dockerfile`, `compose.yaml`, `*.md` | Docker no necesita copiarse a sí mismo ni la documentación. |
@@ -116,8 +116,8 @@ Una app Spring Boot solo necesita leer su JAR, abrir el puerto 8080 y escribir e
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
-RUN groupadd --system app \
-    && useradd --system --gid app --no-create-home --shell /usr/sbin/nologin app
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 
 COPY --from=build /app/target/*.jar app.jar
 
@@ -128,11 +128,18 @@ ENTRYPOINT ["java", "-jar", "app.jar"]
 
 | Pieza | Qué hace | Por qué |
 |---|---|---|
-| `groupadd --system app` | Crea el grupo `app` | Todo usuario de Linux pertenece a un grupo. |
-| `useradd --system` | Usuario "de sistema" (UID < 1000) | Pensado para servicios, no para personas. |
+| `groupadd --system --gid 10001 app` | Crea el grupo `app` | Todo usuario de Linux pertenece a un grupo. |
+| `useradd --system` | Usuario "de sistema" | Pensado para servicios, no para personas. |
+| `--uid 10001` / `--gid 10001` | Fija el número de usuario y de grupo | Sin él, `useradd` elige el primero libre y podría cambiar con la imagen base. Ver abajo. |
 | `--no-create-home` | Sin carpeta `/home/app` | La app no la necesita. |
 | `--shell /usr/sbin/nologin` | No puede abrir una sesión | Si alguien intenta "entrar" como `app`, no obtiene una shell. |
 | `USER app` | Cambia el usuario para lo que viene después | El `ENTRYPOINT` (el proceso `java`) arranca como `app`. |
+
+**¿Por qué un UID fijo?** Linux no compara nombres de usuario, compara **números**. Al montar un
+fichero del servidor en el contenedor (*bind mount*), conserva el UID de su dueño. La clave privada de
+los JWT tiene permisos `400` (solo la lee su dueño), así que el proceso solo puede leerla si su UID es
+ese mismo número. 10001 queda lejos de los usuarios reales del servidor, que empiezan en 1000: si
+coincidiera con uno, esa persona también podría leer la clave.
 
 **¿Por qué `groupadd`/`useradd` y no `adduser`?** Depende de la imagen base. `eclipse-temurin:21-jre`
 está basada en **Ubuntu**, que trae `useradd`. Las imágenes **Alpine** usan `addgroup -S` / `adduser -S`.
@@ -158,7 +165,7 @@ docker run --rm --entrypoint whoami workout-service:test
 #  app            <- antes de este cambio decía "root"
 
 docker run --rm --entrypoint id workout-service:test
-#  uid=999(app) gid=999(app) groups=999(app)   <- UID < 1000 = usuario de sistema
+#  uid=10001(app) gid=10001(app) groups=10001(app)   <- el UID fijado en el Dockerfile
 ```
 
 Con el stack levantado (paso 7) será `docker exec <contenedor> whoami`.
@@ -567,7 +574,30 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout` (la que usa la app) |
 | `JWT_SECRET` | Firma de los tokens (`openssl rand -base64 32`) |
 | `INVITE_CODE` | Código que exige el registro (`openssl rand -base64 12`; ver `spring-security.md` § 12) |
+| `JWT_KEYS_DIR` | Carpeta con las claves RSA de los JWT (`./keys` en el PC; ver abajo) |
 | `CORS_ORIGIN` | Opcional (por defecto `http://localhost:4200`) |
+
+### Claves RSA de desarrollo
+
+Las necesita `compose.prod.yaml` (ADR-0005), aunque la app todavía firma con `JWT_SECRET`. Se generan
+una vez **antes** de levantar el stack y no se suben a git (`*.pem` en el `.gitignore`):
+
+```bash
+# Desde workout-service/
+mkdir -p keys
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out keys/jwt-private.pem   # privada: firma
+openssl pkey -in keys/jwt-private.pem -pubout -out keys/jwt-public.pem                   # pública: solo valida
+head -n 1 keys/jwt-private.pem   # -----BEGIN PRIVATE KEY-----
+```
+
+- **PEM** es el envoltorio de texto (`-----BEGIN ...-----`). La privada va en formato **PKCS#8**
+  (`BEGIN PRIVATE KEY`) y la pública en **X.509** (`BEGIN PUBLIC KEY`). Si pone
+  `BEGIN RSA PRIVATE KEY` es PKCS#1, que el conversor de Spring para PKCS#8 no lee.
+- **2048 bits** es el mínimo que se considera seguro hoy (y el que exige RS256). Con 4096, firmar es
+  bastante más lento y los tokens son más largos, sin que lo necesitemos.
+- Si levantas el stack sin generarlas, Docker Desktop crea **carpetas** llamadas `jwt-private.pem` y
+  `jwt-public.pem`. Bórralas y genera las claves. (En el servidor, con Linux, da un error claro.)
+- Producción usa **otro par**, generado en el servidor: `docs/runbook-servidor.md` § 11.10.
 
 ### Cómo usarlo
 

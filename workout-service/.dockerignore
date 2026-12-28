@@ -5,6 +5,8 @@
 # Secretos: nunca dentro de una imagen (cualquiera que la descargue podría leerlos)
 .env
 *.env
+# "**/" = en cualquier carpeta (sin él, .dockerignore solo mira la raíz del contexto)
+**/*.pem
 
 # Resultado de compilar en local: la imagen compila su propio JAR en la etapa "build"
 target/

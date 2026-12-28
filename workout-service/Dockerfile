@@ -25,9 +25,10 @@ WORKDIR /app
 
 # Usuario de sistema sin privilegios: si alguien explota una vulnerabilidad de la app,
 # obtiene los permisos de "app", no los de root. --system = sin login ni home (no los necesita).
-# Ver docs/setup-prod.md § 2.
-RUN groupadd --system app \
-    && useradd --system --gid app --no-create-home --shell /usr/sbin/nologin app
+# UID/GID fijos: Linux compara números, no nombres, así que la clave privada montada desde el
+# servidor (permisos 400) solo se lee si su dueño es este UID. Ver docs/setup-prod.md § 2.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 
 # El JAR se queda con dueño root (solo lectura para "app"): la app puede ejecutarlo pero no modificarlo.
 COPY --from=build /app/target/*.jar app.jar

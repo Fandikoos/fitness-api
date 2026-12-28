@@ -64,10 +64,31 @@ services:
       - 'SPRING_DATASOURCE_USERNAME=workout'
       - 'SPRING_DATASOURCE_PASSWORD=${WORKOUT_DB_PASSWORD:?Falta WORKOUT_DB_PASSWORD en el .env}'
       - 'JWT_SECRET=${JWT_SECRET:?Falta JWT_SECRET en el .env}'
+      # Rutas de las claves RS256 DENTRO del contenedor (ADR-0005). La app todavía no las usa: firma
+      # con JWT_SECRET, que se quitará cuando RS256 lleve un tiempo estable (hace falta para el rollback).
+      - 'JWT_PRIVATE_KEY_PATH=/run/secrets/jwt-private.pem'
+      - 'JWT_PUBLIC_KEY_PATH=/run/secrets/jwt-public.pem'
       # Código que hay que dar a quien quiera registrarse (docs/spring-security.md § 12).
       - 'INVITE_CODE=${INVITE_CODE:?Falta INVITE_CODE en el .env}'
       # Con el proxy (front y API en el mismo dominio) CORS no hará falta, pero la propiedad es obligatoria.
       - 'CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:4200}'
+    # Un montaje por fichero y no la carpeta entera: a progress-service le tocará solo la pública.
+    # Sintaxis larga por create_host_path: false → si falta la clave, Docker da error; con la corta
+    # (origen:destino:ro) crearía una CARPETA con ese nombre. read_only equivale a ":ro".
+    # OJO: Docker Desktop en Windows la crea igualmente; en el PC, genera antes las claves.
+    volumes:
+      - type: bind
+        source: '${JWT_KEYS_DIR:?Falta JWT_KEYS_DIR en el .env}/jwt-private.pem'
+        target: /run/secrets/jwt-private.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: '${JWT_KEYS_DIR:?Falta JWT_KEYS_DIR en el .env}/jwt-public.pem'
+        target: /run/secrets/jwt-public.pem
+        read_only: true
+        bind:
+          create_host_path: false
     # Sin "ports": el API ya no se publica. Solo le llega lo que reenvía Caddy por la red interna
     # (http://api:8080). Así nadie puede saltarse el proxy. Ver docs/setup-prod.md § 8.
     # Límite de memoria del contenedor: MaxRAMPercentage=75 (Dockerfile) → heap máximo de ~576 MB.
