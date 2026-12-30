@@ -51,23 +51,24 @@ Funciona, pero estaba pensado para probar en local. Los siguientes pasos lo endu
 ### El problema
 
 Al ejecutar `docker build .` desde `workout-service/`, Docker empaqueta **toda la carpeta**
-(el contexto) y la envía al daemon. Eso incluye `target/`, `.idea/`, `.git`... y el `.env`
-con tus contraseñas.
+(el contexto) y la envía al daemon. Eso incluye `target/`, `.idea/`... y secretos: las claves de
+`keys/` y, si hubiera uno en esa carpeta, el `.env` con tus contraseñas (el de Compose está en la
+raíz del repo, fuera del contexto).
 
 ```
 workout-service/                     docker build .
 ├── src/            ─┐
 ├── pom.xml          │──── contexto ────▶  Docker daemon
 ├── target/          │    (todo lo que     (aquí se ejecuta el Dockerfile)
-├── .env   ⚠️        │     no ignores)
+├── keys/  ⚠️        │     no ignores)
 └── .idea/          ─┘
 ```
 
-**¿Hoy el `.env` acaba dentro de la imagen?** No: nuestro Dockerfile solo hace `COPY pom.xml`
+**¿Hoy un secreto acaba dentro de la imagen?** No: nuestro Dockerfile solo hace `COPY pom.xml`
 y `COPY src`, así que lo demás se envía al daemon pero no se copia a ninguna capa.
 El `.dockerignore` es una **red de seguridad**: el día que alguien escriba `COPY . .`
-(muy habitual en tutoriales), el `.env` se colaría en la imagen y cualquiera que la descargue
-podría leerlo con `docker run --rm imagen cat .env`. Además, enviar menos ficheros hace el build más rápido.
+(muy habitual en tutoriales), los secretos se colarían en la imagen y cualquiera que la descargue
+podría leerlos con `docker run --rm imagen cat keys/jwt-private.pem`. Además, enviar menos ficheros hace el build más rápido.
 
 ### La solución
 
@@ -78,7 +79,7 @@ Fichero `workout-service/.dockerignore`, con la misma sintaxis que `.gitignore`:
 | `.env`, `*.env`, `**/*.pem` | Secretos y claves. **Nunca** en una imagen. |
 | `target/` | La imagen compila su propio JAR en la etapa `build`; el de tu PC sobra (y podría estar desactualizado). |
 | `.git`, `.idea`, `.vscode`, `.claude` | Metadatos de herramientas, inútiles en producción. |
-| `Dockerfile`, `compose.yaml`, `*.md` | Docker no necesita copiarse a sí mismo ni la documentación. |
+| `Dockerfile`, `*.md` | Docker no necesita copiarse a sí mismo ni la documentación. |
 
 > `.gitignore` y `.dockerignore` son independientes: que git ignore `.env` **no** impide que
 > Docker lo envíe al daemon. Hay que excluirlo en los dos.
@@ -247,7 +248,7 @@ con Compose o en el servidor. Si un compose define `healthcheck:`, sobrescribe e
 ### Cómo comprobarlo
 
 ```bash
-# Desde workout-service/: levanta MySQL + API (perfil prod)
+# Desde la raíz del repo: levanta MySQL + API (perfil prod)
 docker compose --profile app up -d --build
 
 docker ps
@@ -420,7 +421,7 @@ busque vulnerabilidades. La API sigue funcionando igual: solo desaparece la docu
 ### Cómo comprobarlo
 
 ```bash
-# Desde workout-service/. --force-recreate garantiza que se sustituye el contenedor antiguo
+# Desde la raíz del repo. --force-recreate garantiza que se sustituye el contenedor antiguo
 docker compose --profile app up -d --build --force-recreate springboot
 
 curl -i http://localhost:8080/actuator/health   # 200
@@ -532,7 +533,7 @@ en tu PC primero permite depurar los fallos aquí, no por SSH.
 
 | | `compose.yaml` (dev) | `compose.prod.yaml` |
 |---|---|---|
-| Nombre de proyecto | `workout-service` (la carpeta) | `workout-prod` (`name:`) → contenedores, red y volúmenes separados |
+| Nombre de proyecto | `workout-service` (`name:`) | `workout-prod` (`name:`) → contenedores, red y volúmenes separados |
 | Imagen de MySQL | `mysql:latest` | `mysql:8.4` (fijada: la BD no cambia de versión sola) |
 | Datos de MySQL | Se pierden con `down` | Volumen `mysql-data`: sobreviven a `down` y a actualizar imágenes |
 | Puerto de MySQL | `3307` publicado | **No publicado**: solo lo ve el API por la red interna |
@@ -566,7 +567,7 @@ en tu PC primero permite depurar los fallos aquí, no por SSH.
 
 ### Variables (`.env`)
 
-Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-service/.env.example`:
+Compose lee el `.env` de la carpeta del compose: la raíz del repo. Plantilla versionada en `.env.example`:
 
 | Variable | Para qué |
 |---|---|
@@ -574,7 +575,7 @@ Compose lee el `.env` de la misma carpeta. Plantilla versionada en `workout-serv
 | `WORKOUT_DB_PASSWORD` | Contraseña del usuario `workout` (la que usa la app) |
 | `JWT_SECRET` | Ya no firma los tokens; se mantiene para el rollback a versiones sin RS256 (`openssl rand -base64 32`) |
 | `INVITE_CODE` | Código que exige el registro (`openssl rand -base64 12`; ver `spring-security.md` § 12) |
-| `JWT_KEYS_DIR` | Carpeta con las claves RSA de los JWT (`./keys` en el PC; ver abajo) |
+| `JWT_KEYS_DIR` | Carpeta con las claves RSA de los JWT (`./workout-service/keys` en el PC; ver abajo) |
 | `CORS_ORIGIN` | Opcional (por defecto `http://localhost:4200`) |
 
 ### Claves RSA de desarrollo
@@ -602,7 +603,7 @@ head -n 1 keys/jwt-private.pem   # -----BEGIN PRIVATE KEY-----
 ### Cómo usarlo
 
 ```bash
-# Desde workout-service/
+# Desde la raíz del repo
 docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build # construye las imágenes (API y front) y arranca
                                                   # → la app en http://localhost
 docker compose -f compose.prod.yaml -f compose.build.yaml ps            # estado (esperar a "healthy")
@@ -668,7 +669,7 @@ http://localhost ──80──┼─▶ caddy ──/api/*, /actuator/health─
 | Fichero | Qué es |
 |---|---|
 | `compose.prod.yaml` | Añade los servicios `web` (imagen de GHCR) y `caddy`. |
-| `compose.build.yaml` | Solo en el PC: construye `api` y `web` en local (`web` desde `../../fitness-web`, así que los dos repos tienen que estar clonados uno al lado del otro). |
+| `compose.build.yaml` | Solo en el PC: construye `api` y `web` en local (`web` desde `../fitness-web`, así que los dos repos tienen que estar clonados uno al lado del otro). |
 | `Caddyfile` | Las reglas de reparto: `/api/*` y `/actuator/health` → `api:8080`; el resto → `web:8080`. |
 | `.env` | Nueva variable opcional `SITE_ADDRESS` (ver abajo). |
 
@@ -725,7 +726,7 @@ funciona (`201`) y una petición con `Origin: https://evil.example` sigue dando 
 ### Cómo usarlo
 
 ```bash
-# Desde workout-service/
+# Desde la raíz del repo
 docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build --wait   # --wait: espera a que todo esté healthy
 # → http://localhost
 

@@ -3,8 +3,8 @@
 # ⚠️ SUSTITUYE las tablas de workout_db por las del backup: lo que haya ahora se pierde.
 #
 # Uso (desde cualquier carpeta):
-#   En el servidor:  ~/fitness-app/fitness-api/workout-service/ops/restore.sh ~/backups/workout_db_<fecha>.sql.gz
-#   En el PC (Git Bash, desde workout-service/):
+#   En el servidor:  ~/fitness-app/fitness-api/ops/restore.sh ~/backups/workout_db_<fecha>.sql.gz
+#   En el PC (Git Bash, desde la raíz del repo):
 #     COMPOSE_FILE="compose.prod.yaml;compose.build.yaml" ops/restore.sh <fichero>.sql.gz
 #
 # Ver el procedimiento completo en docs/runbook-servidor.md § 12.

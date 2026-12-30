@@ -1,3 +1,9 @@
+# Stack de DESARROLLO: solo MySQL (y el API si se pide el perfil "app"). El de producción es compose.prod.yaml.
+
+# Nombre de proyecto fijo. Sin él, Compose usa el nombre de la carpeta: al estar en la raíz sería
+# "fitness-api" y crearía otro MySQL, vacío y en el mismo puerto 3307. Ver docs/setup-local.md § 3.
+name: workout-service
+
 services:
   mysql:
     image: 'mysql:latest'
@@ -28,7 +34,8 @@ services:
     profiles:
       - app
     build:
-      context: .
+      # Rutas relativas a la carpeta de este fichero (la raíz del repo).
+      context: ./workout-service
       dockerfile: Dockerfile
     environment:
       # Activa el perfil "prod" para que Spring use application-prod.properties
@@ -44,8 +51,8 @@ services:
       - 'JWT_PUBLIC_KEY_PATH=/run/secrets/jwt-public.pem'
     # Claves de desarrollo: hay que generarlas antes (docs/setup-prod.md § 7).
     volumes:
-      - '${JWT_KEYS_DIR:-./keys}/jwt-private.pem:/run/secrets/jwt-private.pem:ro'
-      - '${JWT_KEYS_DIR:-./keys}/jwt-public.pem:/run/secrets/jwt-public.pem:ro'
+      - '${JWT_KEYS_DIR:-./workout-service/keys}/jwt-private.pem:/run/secrets/jwt-private.pem:ro'
+      - '${JWT_KEYS_DIR:-./workout-service/keys}/jwt-public.pem:/run/secrets/jwt-public.pem:ro'
     ports:
       - '8080:8080'
     # depends_on con condition: espera a que el healthcheck de MySQL pase
