@@ -1,0 +1,2 @@
+# Scripts del servidor (Linux): con finales de línea de Windows (CRLF) bash no los ejecuta
+*.sh text eol=lf

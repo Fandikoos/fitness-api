@@ -8,7 +8,7 @@
 #   4. Borra las copias locales de más de RETENTION_DAYS días.
 #
 # Uso (en el servidor, lo lanza cron cada noche; ver docs/runbook-servidor.md § 12):
-#   BACKUP_REMOTE=oci:fitness-backups ~/fitness-app/fitness-api/workout-service/ops/backup.sh
+#   BACKUP_REMOTE=oci:fitness-backups ~/fitness-app/fitness-api/ops/backup.sh
 #
 # Variables opcionales:
 #   BACKUP_DIR      carpeta de las copias locales (por defecto ~/backups)
@@ -23,7 +23,7 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
 
-# La carpeta del compose (workout-service/) es la padre de la de este script. docker compose
+# La carpeta del compose (la raíz del repo) es la padre de la de este script. docker compose
 # tiene que ejecutarse ahí para encontrar compose.prod.yaml y el .env.
 COMPOSE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 

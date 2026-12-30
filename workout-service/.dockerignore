@@ -23,11 +23,7 @@ target/
 # Docker no necesita copiarse a sí mismo
 Dockerfile
 .dockerignore
-compose.yaml
 
 # Documentación suelta
 HELP.md
 *.md
-
-# Scripts de operación del servidor (backups): no pintan nada dentro de la imagen
-ops/

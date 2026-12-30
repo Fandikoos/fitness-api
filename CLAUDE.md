@@ -24,10 +24,10 @@ Decisiones de la siguiente etapa (registro en `docs/adr/`; salvo que se indique,
 - El consumidor es idempotente y descarta eventos antiguos con `lastEventId` por sesión; reintentos limitados y Dead Letter Queue
 - Carga inicial del histórico con un endpoint protegido que escribe en la outbox
 - JWT con RS256 (implementado): `workout-service` firma con la clave privada y los demás servicios validarán solo con la pública (ADR-0005)
-- Monorepo: cada servicio en su carpeta, con su workflow de CI filtrado por rutas; la configuración de plataforma pasa a la raíz
+- Monorepo: cada servicio en su carpeta, con su workflow de CI filtrado por rutas; la configuración de plataforma (Compose, `Caddyfile`, `.env`, `ops/`) está en la raíz (implementado; ADR-0007)
 - IA: aplazada, sin decidir
 
-Orden de implementación: RS256 (hecho) → configuración a la raíz y CI → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
+Orden de implementación: RS256 (hecho) → configuración a la raíz (hecho) → CI por servicio → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
 
 ### Modelo actual (workout-service)
 **Planificación (definición de rutinas):**
@@ -128,14 +128,15 @@ Este es un proyecto de aprendizaje, así que:
 - Nunca escribas credenciales, contraseñas o secrets directamente en código o
   ficheros de configuración versionados. Usa siempre variables de entorno con ${VAR_NAME}
 
-## Comandos (desde workout-service/)
-- Levantar MySQL local: `docker compose up -d`
+## Comandos
+`docker compose` se ejecuta desde la **raíz del repo** (ahí están los compose y el `.env`); `./mvnw`, desde **`workout-service/`**.
+- Levantar MySQL local: `docker compose up -d` (proyecto `workout-service`, fijado con `name:`: no cambiarlo o MySQL arranca vacío)
 - Tests: `./mvnw test`
 - Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem ./mvnw spring-boot:run` (claves: `docs/setup-prod.md` § 7)
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
-- Stack de producción en local (MySQL con volumen + API en `prod` + front de `../../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`). `compose.prod.yaml` solo usa imágenes de GHCR (`ghcr.io/fandikoos/fitness-api:${API_TAG}` y `fitness-web:${WEB_TAG}`) y es el del servidor; `compose.build.yaml` añade el `build:` para el PC (las imágenes publicadas son solo arm64)
+- Stack de producción en local (MySQL con volumen + API en `prod` + front de `../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`). `compose.prod.yaml` solo usa imágenes de GHCR (`ghcr.io/fandikoos/fitness-api:${API_TAG}` y `fitness-web:${WEB_TAG}`) y es el del servidor; `compose.build.yaml` añade el `build:` para el PC (las imágenes publicadas son solo arm64)
 - Publicación: el job `publish` de `.github/workflows/ci.yml` (solo en push a `main`, tras `test`) construye la imagen en un runner ARM y la sube a GHCR con tags `sha-<7>` y `latest`, usando el `GITHUB_TOKEN` (sin secretos propios)
-- Despliegue: el job `deploy` de `ci.yml` (tras `publish`) llama a `.github/workflows/deploy.yml` (reutilizable y lanzable a mano con un tag para el rollback): SSH como `deploy` (clave con `command=` forzado → `sudo -u dani workout-service/ops/deploy.sh <api|web> <sha-xxxxxxx>`), que cambia el tag en el `.env`, `pull` + `up --wait` y vuelve solo al tag anterior si no queda healthy; después prueba de humo por HTTPS. Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` en el environment `production`. Ver `docs/runbook-servidor.md` § 13. Las migraciones de Flyway deben ser compatibles hacia atrás (expand and contract) para que el rollback funcione
+- Despliegue: el job `deploy` de `ci.yml` (tras `publish`) llama a `.github/workflows/deploy.yml` (reutilizable y lanzable a mano con un tag para el rollback): SSH como `deploy` (clave con `command=` forzado → `sudo -u dani ops/deploy.sh <api|web> <sha-xxxxxxx>`), que cambia el tag en el `.env`, `pull` + `up --wait` y vuelve solo al tag anterior si no queda healthy; después prueba de humo por HTTPS. Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` en el environment `production`. Ver `docs/runbook-servidor.md` § 13. Las migraciones de Flyway deben ser compatibles hacia atrás (expand and contract) para que el rollback funcione
 
 ## Manejo de errores
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:
@@ -164,7 +165,7 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/mapstruct.md`: guía de MapStruct y cómo funcionan los mappers del proyecto
 - `docs/setup-local.md`: instrucciones de setup local
 - `docs/setup-prod.md`: imagen Docker de producción del backend (.dockerignore, usuario no root, healthcheck, memoria JVM, zona horaria) y cómo probarla en local
-- `docs/runbook-servidor.md`: servidor de producción en Oracle Cloud (instancia ARM, IP reservada, SSH endurecido, firewall en dos capas, Docker, DuckDNS `forja-gym.duckdns.org`), cómo recrearlo y cómo desplegar la app a mano (clonar, `.env`, `pull` desde GHCR, actualizar por tag, borrar datos, consultar la BD) y backups/monitorización (§ 12: `workout-service/ops/backup.sh` y `restore.sh` probados, cron diario, bucket de Object Storage con instance principal sin permiso de borrado, límite de logs `x-logging` en `compose.prod.yaml`, UptimeRobot)
+- `docs/runbook-servidor.md`: servidor de producción en Oracle Cloud (instancia ARM, IP reservada, SSH endurecido, firewall en dos capas, Docker, DuckDNS `forja-gym.duckdns.org`), cómo recrearlo y cómo desplegar la app a mano (clonar, `.env`, `pull` desde GHCR, actualizar por tag, borrar datos, consultar la BD) y backups/monitorización (§ 12: `ops/backup.sh` y `restore.sh` probados, cron diario, bucket de Object Storage con instance principal sin permiso de borrado, límite de logs `x-logging` en `compose.prod.yaml`, UptimeRobot)
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades

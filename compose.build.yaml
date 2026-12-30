@@ -11,7 +11,7 @@
 services:
   api:
     build:
-      context: .
+      context: ./workout-service
       dockerfile: Dockerfile
     image: 'workout-service:prod'
 
@@ -19,5 +19,5 @@ services:
     # Ruta relativa: los dos repos tienen que estar clonados uno al lado del otro
     # (fitness-app/fitness-api y fitness-app/fitness-web).
     build:
-      context: ../../fitness-web
+      context: ../fitness-web
     image: 'fitness-web:prod'

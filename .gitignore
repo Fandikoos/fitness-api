@@ -11,3 +11,6 @@ Thumbs.db
 
 # Claves (RSA para firmar los JWT): nunca al repositorio, ni siquiera las de desarrollo (ADR-0005)
 *.pem
+
+# Secretos de Compose: el .env está en la raíz, junto a los compose*.yaml (plantilla: .env.example)
+.env

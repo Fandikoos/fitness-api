@@ -22,7 +22,7 @@ del stack (Compose, Caddy, `SITE_ADDRESS`) está en `setup-prod.md` § 7 y § 8.
 8. [Docker](#8-docker)
 9. [Dominio con DuckDNS](#9-dominio-con-duckdns)
 10. [Comprobaciones](#10-comprobaciones)
-11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos y § 11.10: claves RSA de los JWT)
+11. [Despliegue de la app (a mano)](#11-despliegue-de-la-app-a-mano) (incluye § 11.9: consultar la base de datos, § 11.10: claves RSA de los JWT y § 11.11: migración de la configuración a la raíz)
 12. [Backups y monitorización](#12-backups-y-monitorización)
 13. [Despliegue automático (CI/CD)](#13-despliegue-automático-cicd)
 14. [Problemas conocidos](#14-problemas-conocidos)
@@ -482,7 +482,7 @@ dentro. Por eso los datos de MySQL van en un **volumen** (`mysql-data`), un espa
 gestiona Docker y que sobrevive aunque se borre o se actualice el contenedor. Caddy guarda sus
 certificados en otro volumen (`caddy-data`).
 
-**Qué ficheros intervienen** (en `fitness-api/workout-service/`):
+**Qué ficheros intervienen** (en `fitness-api/`):
 
 | Fichero | Qué es | ¿En git? |
 |---|---|---|
@@ -516,7 +516,7 @@ El `.env` guarda cuatro secretos que solo existen en el servidor:
 Se crea así:
 
 ```bash
-cd ~/fitness-app/fitness-api/workout-service
+cd ~/fitness-app/fitness-api
 umask 077   # los ficheros que se creen a partir de ahora solo los podrá leer mi usuario
 cat > .env <<EOF
 MYSQL_ROOT_PASSWORD=$(openssl rand -base64 32)
@@ -552,7 +552,7 @@ ls -l .env       # debe mostrar -rw-------
 > 🔑 Los tres secretos están guardados también en el **gestor de contraseñas**. Si se perdiera
 > el servidor, sin ellos no se podría restaurar una copia de la base de datos.
 
-> 📍 **Todos los comandos `docker compose` se ejecutan en `~/fitness-app/fitness-api/workout-service`.**
+> 📍 **Todos los comandos `docker compose` se ejecutan en `~/fitness-app/fitness-api`.**
 > Ahí están el `compose.prod.yaml` y el `.env`. Desde otra carpeta, Compose no los encuentra.
 
 ### 11.3 Descargar las imágenes y arrancar
@@ -646,7 +646,7 @@ Actualizar es **cambiar el tag** en el `.env` y descargar esa versión.
 2. **Desplegarlo:**
 
 ```bash
-cd ~/fitness-app/fitness-api/workout-service
+cd ~/fitness-app/fitness-api
 sed -i 's/^API_TAG=.*/API_TAG=sha-1a2b3c4/' .env   # cambia SOLO la línea API_TAG (WEB_TAG igual)
 docker compose pull                                 # descarga la versión nueva
 docker compose up -d                                # recrea solo los contenedores que han cambiado
@@ -724,7 +724,7 @@ el SSH: primero se entra al servidor y desde ahí se llega a MySQL.
 #### Opción 1: desde la terminal del servidor (rápida, sin instalar nada)
 
 ```bash
-cd ~/fitness-app/fitness-api/workout-service
+cd ~/fitness-app/fitness-api
 docker compose exec mysql sh -c 'mysql -u workout -p"$MYSQL_PASSWORD" workout_db'
 ```
 
@@ -804,7 +804,7 @@ entero, con las líneas `BEGIN` y `END`). La pública se puede volver a sacar de
 **Paso 2. Decirle a Compose dónde están:**
 
 ```bash
-cd ~/fitness-app/fitness-api/workout-service
+cd ~/fitness-app/fitness-api
 echo 'JWT_KEYS_DIR=/etc/fitness/jwt' >> .env
 tail -c 200 .env | grep JWT_KEYS_DIR      # debe salir sola en su línea
 ```
@@ -833,6 +833,81 @@ docker compose ps                         # api en (healthy); y probar un login 
   comparar `ls -ln /etc/fitness/jwt` con `docker compose exec api id`.
 - Al sustituir una clave hay que recrear el contenedor (`docker compose up -d --force-recreate api`):
   el montaje apunta al fichero antiguo, no a su nombre.
+
+### 11.11 Migración de la configuración a la raíz del repo
+
+Los compose, el `Caddyfile`, el `.env` y `ops/` estaban en `fitness-api/workout-service/` y pasaron a
+`fitness-api/` (ADR-0007). El `git pull` mueve los ficheros, pero **no** el `.env` (no está en git) ni
+las rutas escritas fuera del repo: `authorized_keys`, `sudoers` y el cron.
+
+> ⚠️ Desde el `git pull` hasta el final no funcionan ni los despliegues (tampoco los de `fitness-web`,
+> que usan el mismo `deploy.sh`) ni el backup nocturno. No mergear nada en ninguno de los dos repos y
+> **no reiniciar el servidor**: Caddy sigue montando el `Caddyfile` de la ruta antigua, que ya no existe.
+
+**Paso 1. Merge y esperar** a que termine en verde su despliegue automático: todavía usa la ruta
+antigua, que sigue existiendo porque la CI no hace `git pull` en el servidor.
+
+**Paso 2. Copia de seguridad**, con la ruta antigua. Dejar además **otra sesión SSH abierta** hasta el final:
+
+```bash
+cd ~/fitness-app/fitness-api
+BACKUP_REMOTE=oci:fitness-backups workout-service/ops/backup.sh
+ls -lh ~/backups | tail -n 1      # el fichero de ahora mismo
+docker volume ls | grep workout-prod    # anotar: workout-prod_mysql-data
+```
+
+**Paso 3. Traer los ficheros y mover el `.env`:**
+
+```bash
+git status --short                # vacío: sin cambios locales que choquen
+git pull
+mv -n workout-service/.env .env   # -n: no sobrescribe si ya hubiera uno
+ls -l .env                        # -rw------- (mv conserva los permisos)
+git status --short                # vacío: git ignora el .env en la raíz
+```
+
+**Paso 4. La ruta en `authorized_keys` y en `sudoers`:**
+
+```bash
+sudo sed -i 's#/fitness-api/workout-service/ops/#/fitness-api/ops/#' /home/deploy/.ssh/authorized_keys
+sudo grep -o 'command="[^"]*"' /home/deploy/.ssh/authorized_keys   # .../fitness-api/ops/deploy.sh
+sudo ls -l /home/deploy/.ssh/authorized_keys                       # -rw------- deploy deploy
+
+sudo visudo -f /etc/sudoers.d/deploy    # quitar "workout-service/" de la ruta y guardar
+sudo cat /etc/sudoers.d/deploy          # la misma ruta que en authorized_keys
+```
+
+**Paso 5. La ruta en el cron:** `crontab -e`, quitar `workout-service/` de la línea de `backup.sh`, y
+comprobar con `crontab -l`.
+
+**Paso 6. Revisar y aplicar.** `docker compose config` a secas enseña los secretos en pantalla; así no:
+
+```bash
+docker compose config --quiet && echo OK                  # el .env se lee y no falta nada
+docker compose config | grep -E '^name:|source:.*Caddyfile'    # workout-prod y la ruta nueva
+docker compose up -d --dry-run    # simula: solo debe recrear caddy (cambia la ruta del Caddyfile)
+docker compose up -d --wait       # unos segundos de corte mientras se recrea Caddy
+```
+
+Si `config` no dice `name: workout-prod`, **parar**: MySQL arrancaría con un volumen vacío.
+
+**Paso 7. Comprobar:**
+
+```bash
+docker compose ps                          # los 4 en marcha
+docker volume ls | grep workout-prod       # los mismos volúmenes que en el paso 2
+BACKUP_REMOTE=oci:fitness-backups ops/backup.sh    # la ruta nueva
+```
+
+- Desde el PC, `ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org "nada sha-1234567"` debe
+  responder `ERROR: servicio no válido`. Si pide contraseña de `sudo`, las rutas del paso 4 no coinciden.
+- En la web, iniciar sesión y ver los datos de siempre.
+- Relanzar *Deploy* a mano en **los dos** repos, con el tag que ya está desplegado (`grep TAG .env`).
+- Al día siguiente, `tail ~/backups/backup.log`.
+
+**Si hay que volver atrás:** `mv .env workout-service/.env`, `git switch --detach <commit anterior>`,
+deshacer los pasos 4 y 5, y `docker compose up -d --wait` desde `workout-service/`. Los datos no se tocan
+en ningún caso.
 
 ---
 
@@ -886,7 +961,7 @@ entrara en el servidor, no podría borrar las copias de fuera.
 responder. **Tiene que estar fuera del servidor**: si estuviera dentro, se caería con él y no
 avisaría nunca.
 
-**Ficheros** (en `fitness-api/workout-service/`):
+**Ficheros** (en `fitness-api/`):
 
 | Fichero | Qué es |
 |---|---|
@@ -959,7 +1034,7 @@ rclone lsf oci:fitness-backups     # lista el bucket: vacío y sin error = funci
 ### 12.3 El primer backup, a mano
 
 ```bash
-BACKUP_REMOTE=oci:fitness-backups ~/fitness-app/fitness-api/workout-service/ops/backup.sh
+BACKUP_REMOTE=oci:fitness-backups ~/fitness-app/fitness-api/ops/backup.sh
 ```
 
 Salida esperada:
@@ -989,7 +1064,7 @@ crontab -e                       # abre la lista; la primera vez pregunta el edi
 Añadir al final esta línea (una sola línea):
 
 ```
-0 4 * * * BACKUP_REMOTE=oci:fitness-backups $HOME/fitness-app/fitness-api/workout-service/ops/backup.sh >> $HOME/backups/backup.log 2>&1
+0 4 * * * BACKUP_REMOTE=oci:fitness-backups $HOME/fitness-app/fitness-api/ops/backup.sh >> $HOME/backups/backup.log 2>&1
 ```
 
 - `0 4 * * *` = minuto 0, hora 4, cualquier día del mes, cualquier mes, cualquier día de la
@@ -1034,7 +1109,7 @@ docker inspect workout-prod-api-1 --format '{{.HostConfig.LogConfig}}'
 
 ```bash
 ls -lh ~/backups                    # elegir el backup (o bajarlo del bucket, ver abajo)
-~/fitness-app/fitness-api/workout-service/ops/restore.sh ~/backups/workout_db_<fecha>.sql.gz
+~/fitness-app/fitness-api/ops/restore.sh ~/backups/workout_db_<fecha>.sql.gz
 # Pide escribir "si". Para el API, carga el backup y vuelve a arrancarlo.
 docker compose ps                   # esperar a que api esté healthy
 ```
@@ -1049,7 +1124,7 @@ Si el servidor se ha perdido entero, los backups están en el bucket: consola de
    ```powershell
    scp -i "$HOME\.ssh\fitness_oracle" dani@forja-gym.duckdns.org:backups/workout_db_<fecha>.sql.gz $HOME\Downloads\
    ```
-2. Levantar el stack de producción en local (en `fitness-api/workout-service`, Git Bash; el
+2. Levantar el stack de producción en local (en `fitness-api`, Git Bash; el
    `.env` del PC necesita `API_TAG=local` y `WEB_TAG=local`):
    ```bash
    docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build --wait
@@ -1160,7 +1235,7 @@ cuando ya nadie lo usa.
 |---|---|---|
 | Servidor | Usuario `deploy` + `authorized_keys` con `command=` | Entrada de GitHub, limitada a un comando |
 | Servidor | `/etc/sudoers.d/deploy` | Le deja ejecutar solo `deploy.sh`, como `dani` |
-| Servidor | `workout-service/ops/deploy.sh` | Valida, cambia el tag, `pull`, `up --wait`, vuelta atrás si falla |
+| Servidor | `ops/deploy.sh` (raíz del repo) | Valida, cambia el tag, `pull`, `up --wait`, vuelta atrás si falla |
 | GitHub (cada repo) | Environment `production` | Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` |
 | GitHub (cada repo) | `.github/workflows/deploy.yml` | SSH al servidor + prueba de humo. También a mano (rollback). |
 | GitHub (cada repo) | Job `deploy` en `ci.yml` | Llama a `deploy.yml` tras `publish`, con el tag recién publicado |
@@ -1201,7 +1276,7 @@ sudo adduser --disabled-password --gecos "" deploy
 
 # Su authorized_keys: la clave .pub, precedida de las restricciones (TODO EN UNA LÍNEA)
 sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
-echo 'command="sudo -n -u dani /home/dani/fitness-app/fitness-api/workout-service/ops/deploy.sh $SSH_ORIGINAL_COMMAND",restrict <contenido de fitness_deploy.pub>' \
+echo 'command="sudo -n -u dani /home/dani/fitness-app/fitness-api/ops/deploy.sh $SSH_ORIGINAL_COMMAND",restrict <contenido de fitness_deploy.pub>' \
   | sudo tee /home/deploy/.ssh/authorized_keys > /dev/null
 sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys
 sudo chmod 600 /home/deploy/.ssh/authorized_keys
@@ -1221,7 +1296,7 @@ sudo visudo -f /etc/sudoers.d/deploy
 Contenido (una línea):
 
 ```
-deploy ALL=(dani) NOPASSWD: /home/dani/fitness-app/fitness-api/workout-service/ops/deploy.sh
+deploy ALL=(dani) NOPASSWD: /home/dani/fitness-app/fitness-api/ops/deploy.sh
 ```
 
 Se lee: "el usuario `deploy`, en cualquier máquina (`ALL`), puede ejecutar como `dani`, sin
@@ -1252,7 +1327,7 @@ ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
 - **Historial**: portada del repo → *Deployments* (o *Settings* → *Environments*).
 - **Rollback**: *Actions* → *Deploy* → *Run workflow* → tag anterior. El cambio desaparece.
   Después, otra vez el tag nuevo.
-- **Lo que ve el servidor**: en `~/fitness-app/fitness-api/workout-service/.env` cambian
+- **Lo que ve el servidor**: en `~/fitness-app/fitness-api/.env` cambian
   `API_TAG` / `WEB_TAG` solos (`grep TAG .env`).
 
 ### 13.4 Si algo falla
@@ -1401,7 +1476,7 @@ sudo reboot
 ```
 
 ```bash
-# La app (en ~/fitness-app/fitness-api/workout-service)
+# La app (en ~/fitness-app/fitness-api)
 docker compose ps                          # estado de los 4 servicios
 docker compose logs -f --tail 100 api      # logs en directo (Ctrl+C para salir)
 docker compose restart caddy               # tras tocar el Caddyfile

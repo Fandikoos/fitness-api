@@ -76,7 +76,7 @@ La única variable que Docker Compose lee de un archivo `.env` es `MYSQL_ROOT_PA
 
 ### 3. Levantar MySQL con Docker
 
-Desde la carpeta `workout-service/`:
+Desde la **raíz del repo** (`fitness-api/`), donde están `compose.yaml` y el `.env`:
 
 ```bash
 docker compose up -d
@@ -96,9 +96,18 @@ docker compose ps
 
 Deberías ver el servicio `mysql` con estado `running`.
 
+> **El nombre de proyecto.** Compose pone delante de contenedores, redes y volúmenes un *nombre de
+> proyecto*, que por defecto es el de la carpeta. `compose.yaml` lo fija (`name: workout-service`).
+> Si se quitara, el proyecto pasaría a llamarse `fitness-api`: Compose crearía otro MySQL, vacío, que
+> además chocaría con el antiguo en el puerto 3307.
+
 ### 4. Arrancar la aplicación Spring Boot
 
-Desde la misma carpeta `workout-service/`:
+Desde la carpeta `workout-service/` (en IntelliJ, el *Working directory* de la configuración de arranque).
+
+La librería `spring-boot-docker-compose` levanta MySQL sola si no está en marcha. La ruta
+del fichero está en `spring.docker.compose.file=../compose.yaml` (`application.properties`) y es relativa
+a la carpeta de arranque: desde otra, falla con un error que dice que no encuentra el fichero.
 
 La primera vez hay que generar las claves RSA que firman los tokens, en `workout-service/keys/`:
 ver [`setup-prod.md` § 7](setup-prod.md#claves-rsa-de-desarrollo).
@@ -199,6 +208,8 @@ $env:CORS_ORIGIN="http://localhost:4200"
 ```
 
 ### Arrancar todo con Docker (MySQL + Spring Boot en prod)
+
+Desde la raíz del repo:
 
 ```bash
 docker compose --profile app up
