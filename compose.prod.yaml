@@ -53,7 +53,7 @@ services:
 
   api:
     # Imagen publicada por la CI en GitHub Container Registry tras cada merge a main (job
-    # "publish" de .github/workflows/ci.yml). El servidor solo la descarga, no la construye.
+    # "publish" de .github/workflows/ci-workout.yml). El servidor solo la descarga, no la construye.
     # API_TAG = versión a desplegar (p. ej. sha-1a2b3c4, el commit exacto). Para probar en el PC,
     # compose.build.yaml vuelve a añadir el build: (las imágenes de GHCR son solo para ARM).
     image: 'ghcr.io/fandikoos/fitness-api:${API_TAG:?Falta API_TAG en el .env}'

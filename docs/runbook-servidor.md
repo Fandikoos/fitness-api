@@ -558,7 +558,7 @@ ls -l .env       # debe mostrar -rw-------
 ### 11.3 Descargar las imágenes y arrancar
 
 **De dónde salen las imágenes.** No se construyen en el servidor. Tras cada merge a `main`, la
-CI de cada repo (job `publish` de `.github/workflows/ci.yml`) construye la imagen para ARM y la
+CI (job `publish` de `.github/workflows/ci-workout.yml` aquí, y de `ci.yml` en `fitness-web`) construye la imagen para ARM y la
 sube a **GHCR** (GitHub Container Registry, `ghcr.io`), un almacén de imágenes Docker. El
 servidor solo las descarga:
 
@@ -1195,7 +1195,7 @@ hace más estricto, con dos candados:
    ejecuta **siempre ese comando** y nada más (no hay terminal). Lo que GitHub "manda"
    (`api sha-1a2b3c4`) le llega al comando como texto, en `SSH_ORIGINAL_COMMAND`.
 2. Ese comando es `sudo -u dani .../ops/deploy.sh`, y `sudoers` solo le permite **ese** script,
-   como `dani`. El script valida los argumentos: solo `api` o `web` y un tag `sha-` + 7
+   como `dani`. El script valida los argumentos: solo `api`, `web`, `progress` o `gateway`, y un tag `sha-` + 7
    caracteres hexadecimales.
 
 Resultado: si alguien robara la clave, lo único que podría hacer es desplegar una versión que
@@ -1221,7 +1221,8 @@ lo consigue en 3 minutos, vuelve **solo** al tag anterior y termina con error: p
 queda rota.
 
 **Rollback a mano.** Como cada versión tiene su tag, volver atrás es desplegar el tag anterior:
-*Actions* → *Deploy* → *Run workflow* → escribir el tag.
+*Actions* → *Deploy* → *Run workflow* → elegir el servicio y escribir el tag (en `fitness-web`, solo el
+tag). El tag tiene que ser de **ese** servicio: cada uno publica solo los commits que lo tocan.
 
 **El problema de Flyway y el rollback.** Las migraciones se aplican al arrancar el API. Si la
 versión nueva **borra** una columna y se vuelve a la anterior, la anterior espera esa columna y no
@@ -1238,7 +1239,7 @@ cuando ya nadie lo usa.
 | Servidor | `ops/deploy.sh` (raíz del repo) | Valida, cambia el tag, `pull`, `up --wait`, vuelta atrás si falla |
 | GitHub (cada repo) | Environment `production` | Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` |
 | GitHub (cada repo) | `.github/workflows/deploy.yml` | SSH al servidor + prueba de humo. También a mano (rollback). |
-| GitHub (cada repo) | Job `deploy` en `ci.yml` | Llama a `deploy.yml` tras `publish`, con el tag recién publicado |
+| GitHub (cada repo) | Job `deploy` en el CI (`ci-workout.yml`; en `fitness-web`, `ci.yml`) | Llama a `deploy.yml` tras `publish`, con el tag recién publicado (y aquí, con el servicio) |
 | PC | `~/.ssh/fitness_deploy` (+ `.pub`) | La clave de `deploy`. La privada solo está aquí y en los secretos de GitHub. |
 
 ### 13.1 La clave y los secretos de GitHub
@@ -1314,7 +1315,7 @@ sudo sshd -T | grep -i allowusers     # → allowusers dani deploy
 
 ```bash
 ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org "nada sha-1234567"
-# → ERROR: servicio no válido: 'nada' (api o web)      ← entra, y solo puede usar deploy.sh
+# → ERROR: servicio no válido: 'nada' (api, web, progress o gateway)      ← entra, y solo puede usar deploy.sh
 ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
 # → el mismo tipo de error, sin terminal: no hay forma de tener una consola con esta clave
 ```
@@ -1325,7 +1326,7 @@ ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
   `build-and-test` → `publish` → `deploy / deploy`, con la prueba de humo en verde. Unos minutos
   después el cambio está en producción sin haber entrado al servidor.
 - **Historial**: portada del repo → *Deployments* (o *Settings* → *Environments*).
-- **Rollback**: *Actions* → *Deploy* → *Run workflow* → tag anterior. El cambio desaparece.
+- **Rollback**: *Actions* → *Deploy* → *Run workflow* → servicio y tag anterior. El cambio desaparece.
   Después, otra vez el tag nuevo.
 - **Lo que ve el servidor**: en `~/fitness-app/fitness-api/.env` cambian
   `API_TAG` / `WEB_TAG` solos (`grep TAG .env`).
@@ -1338,11 +1339,40 @@ ssh -i ~/.ssh/fitness_deploy deploy@forja-gym.duckdns.org
 | `Permission denied (publickey)` | La clave de `SSH_KEY` no está en `/home/deploy/.ssh/authorized_keys`, o falta `deploy` en `AllowUsers`. |
 | `sudo: a password is required` | Falta `/etc/sudoers.d/deploy`, o la ruta del script no coincide exactamente. |
 | `ERROR: ... no arranca. Volviendo a ...` | La versión nueva no llega a healthy. Producción sigue en la anterior. Mirar `docker compose logs --tail 200 api` en el servidor. |
-| `An error occurred trying to start process '/usr/bin/bash' with working directory '.../workout-service'. No such file or directory` | Un paso `run:` **antes** del checkout. En `fitness-api/ci.yml` todos los `run:` se ejecutan en `workout-service/` (`defaults.run.working-directory`), y esa carpeta no existe hasta descargar el código. Pasó al estrenar el despliegue automático (PR #40): el paso que calcula el tag iba antes del checkout. Regla: en ese workflow, ningún `run:` antes de `actions/checkout`. |
+| `An error occurred trying to start process '/usr/bin/bash' with working directory '.../workout-service'. No such file or directory` | Un paso `run:` **antes** del checkout. En `ci-workout.yml` todos los `run:` se ejecutan en `workout-service/` (`defaults.run.working-directory`), y esa carpeta no existe hasta descargar el código. Pasó al estrenar el despliegue automático (PR #40): el paso que calcula el tag iba antes del checkout. Regla: en ese workflow, ningún `run:` antes de `actions/checkout`. |
+| `ERROR: falta PROGRESS_TAG (o está vacía)...` | El servicio no está dado de alta en el `.env` del servidor (§ 13.5). |
 | Falla la prueba de humo pero el deploy fue bien | Mirar Caddy (`docker compose logs caddy`) y abrir la URL a mano. |
 
 **¿Y si el servidor está apagado al hacer merge?** El job `deploy` falla (no conecta) y llega el
 email de GitHub. Cuando vuelva a estar encendido, *Re-run failed jobs* en ese run de *Actions*.
+
+### 13.5 Varios servicios en el repo
+
+Cada servicio tiene su workflow de CI y se publica y despliega por separado (ADR-0007):
+
+| Evento | Qué se ejecuta |
+|---|---|
+| Pull request | Los tests de todos los servicios, toque lo que toque |
+| Push a `main` | Solo el servicio cuya carpeta (o workflow) ha cambiado: tests → publish → deploy |
+
+- **¿Por qué el PR no filtra por rutas?** `test-workout` es un check obligatorio de `main`. Si el
+  workflow no arranca por el filtro, GitHub deja el check pendiente para siempre y bloquea el merge.
+- **¿Por qué `concurrency` por servicio?** GitHub guarda una sola ejecución en espera por grupo: si
+  llega otra, cancela la que esperaba. Con un grupo común, un servicio cancelaría el despliegue de otro.
+- **Lo que no se despliega solo:** los cambios en la raíz (Compose, `Caddyfile`, `ops/`). Tras el merge,
+  `git pull` en `~/fitness-app/fitness-api` y aplicarlos a mano. `deploy.sh` también es de este grupo:
+  el servidor sigue usando el antiguo hasta ese `git pull`.
+
+**Añadir un servicio** (ejemplo: `progress`):
+
+1. Copiar `ci-workout.yml` a `ci-progress.yml` y cambiar carpeta, job (`test-progress`), imagen,
+   `concurrency`, `scope` y `service: progress`. Añadir la carpeta a `dependabot.yml`.
+2. Añadir el servicio a `compose.prod.yaml` y su `PROGRESS_TAG` a `.env.example`.
+3. En el servidor, `git pull` y añadir `PROGRESS_TAG=<tag publicado>` al `.env`. Sin esa línea,
+   `deploy.sh` da error y no toca nada: el primer `deploy` saldrá en rojo si aún no se ha hecho. Después,
+   *Re-run failed jobs*.
+4. Cuando `test-progress` salga en verde en un PR, añadirlo a los checks obligatorios de `main`
+   (*Settings* → *Rules* → *Rulesets* → `proteger-main`).
 
 ---
 

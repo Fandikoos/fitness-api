@@ -615,7 +615,7 @@ docker compose -f compose.prod.yaml -f compose.build.yaml down -v       # ⚠️
 > Sin `-f`, `docker compose` usa `compose.yaml` (dev). Con `-f compose.prod.yaml`, el de producción.
 >
 > **¿Y `compose.build.yaml`?** En el servidor las imágenes no se construyen: se descargan de
-> GitHub Container Registry (GHCR), donde las publica la CI tras cada merge (`.github/workflows/ci.yml`,
+> GitHub Container Registry (GHCR), donde las publica la CI tras cada merge (`.github/workflows/ci-workout.yml`,
 > job `publish`). Esas imágenes son para ARM, y el PC es x86. `compose.build.yaml` añade el `build:`
 > para construirlas en el PC. Con dos `-f`, Compose junta los ficheros y el segundo manda.
 > El `.env` del PC necesita `API_TAG=local` y `WEB_TAG=local` (el valor da igual, pero tienen que existir).

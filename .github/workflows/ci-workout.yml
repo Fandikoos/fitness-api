@@ -1,10 +1,16 @@
-name: CI - Build and Test
+name: CI workout-service
+
+# CI de UN servicio: prueba, publica su imagen y despliega solo su contenedor (ADR-0007).
+# Para añadir otro servicio se copia este fichero y se cambian: la carpeta, el nombre del job de
+# tests, la imagen, el nombre en "concurrency" y en "scope", y el "service" del deploy.
 
 permissions:
   contents: read
 
-# Triggers: se ejecuta en cada PR contra main (para revisar antes de mergear)
-# y en cada push directo a main (para detectar roturas tras el merge).
+# - PR: SIN filtro "paths". test-workout es un check obligatorio y, si el workflow no arrancase por
+#   el filtro, el check se quedaría pendiente para siempre y el PR no se podría mergear.
+# - Push a main (tras el merge): CON filtro. Un cambio en docs/ o en otro servicio no publica ni
+#   despliega este.
 on:
   pull_request:
     branches:
@@ -12,6 +18,9 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'workout-service/**'
+      - '.github/workflows/ci-workout.yml'
 
 # El proyecto Maven está en workout-service/, no en la raíz del repo.
 # defaults.run.working-directory aplica ese directorio de trabajo a todos
@@ -21,7 +30,8 @@ defaults:
     working-directory: workout-service
 
 jobs:
-  test:
+  # Nombre distinto en cada servicio: la regla de main identifica los checks por el nombre del job.
+  test-workout:
     # ubuntu-latest incluye Docker preinstalado, lo que permite que
     # Testcontainers levante un contenedor MySQL real durante los tests
     # de integración sin ninguna configuración extra.
@@ -64,9 +74,9 @@ jobs:
           path: workout-service/target/surefire-reports/
   # Publica la imagen de producción en GitHub Container Registry (GHCR).
   # Va en este mismo workflow (y no en otro con `workflow_run`) para que la cadena se vea
-  # junta en Actions: test → publish. `needs` hace que solo se ejecute si los tests pasan.
+  # junta en Actions: test-workout → publish. `needs` hace que solo se ejecute si los tests pasan.
   publish:
-    needs: test
+    needs: test-workout
     # Solo tras un merge a main (push), nunca en los PRs: una imagen publicada es una versión
     # que el servidor puede desplegar, y el código de un PR aún no está revisado.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -80,8 +90,10 @@ jobs:
       packages: write
     # Si se mergean dos PRs seguidos, las publicaciones van en orden y no a la vez,
     # así `latest` nunca acaba apuntando a una versión anterior.
+    # Grupo propio del servicio: GitHub guarda UNA sola ejecución en espera por grupo, y con uno
+    # común la publicación de otro servicio podría cancelar la de este.
     concurrency:
-      group: publish
+      group: publish-workout
       cancel-in-progress: false
     # Lo que este job le pasa al siguiente (deploy): el tag exacto de la imagen publicada.
     outputs:
@@ -127,6 +139,7 @@ jobs:
       # Construye con el Dockerfile de workout-service/ (el mismo que en local) y sube la imagen.
       # La caché gha guarda las capas entre ejecuciones: si el pom.xml no cambia, las
       # dependencias de Maven no se vuelven a descargar.
+      # scope: una caché por servicio; sin él, todas las imágenes usarían la misma y se pisarían.
       - name: Build y push
         uses: docker/build-push-action@v7
         with:
@@ -135,8 +148,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=workout
+          cache-to: type=gha,mode=max,scope=workout
 
   # Despliega en el servidor la imagen recién publicada. La lógica está en deploy.yml (workflow
   # reutilizable), que también se puede lanzar a mano para volver a una versión anterior.
@@ -144,6 +157,7 @@ jobs:
     needs: publish
     uses: ./.github/workflows/deploy.yml
     with:
+      service: api
       tag: ${{ needs.publish.outputs.tag }}
     # Los secretos del environment "production" los lee el propio job de deploy.yml.
     secrets: inherit
