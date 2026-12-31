@@ -24,10 +24,10 @@ Decisiones de la siguiente etapa (registro en `docs/adr/`; salvo que se indique,
 - El consumidor es idempotente y descarta eventos antiguos con `lastEventId` por sesión; reintentos limitados y Dead Letter Queue
 - Carga inicial del histórico con un endpoint protegido que escribe en la outbox
 - JWT con RS256 (implementado): `workout-service` firma con la clave privada y los demás servicios validarán solo con la pública (ADR-0005)
-- Monorepo: cada servicio en su carpeta, con su workflow de CI filtrado por rutas; la configuración de plataforma (Compose, `Caddyfile`, `.env`, `ops/`) está en la raíz (implementado; ADR-0007)
+- Monorepo: cada servicio en su carpeta, con su workflow de CI (`ci-workout.yml`; el filtro `paths` va solo en el push a `main`, nunca en los PR, porque `test-workout` es un check obligatorio); la configuración de plataforma (Compose, `Caddyfile`, `.env`, `ops/`) está en la raíz (implementado; ADR-0007)
 - IA: aplazada, sin decidir
 
-Orden de implementación: RS256 (hecho) → configuración a la raíz (hecho) → CI por servicio → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
+Orden de implementación: RS256 (hecho) → configuración a la raíz (hecho) → CI por servicio (hecho) → `progress-service` vacío → gateway → RabbitMQ y consumidor → outbox y publicador → carga inicial → gráfica de 1RM (API y Angular) → récords.
 
 ### Modelo actual (workout-service)
 **Planificación (definición de rutinas):**
@@ -135,8 +135,8 @@ Este es un proyecto de aprendizaje, así que:
 - Arrancar servicio: `DB_USERNAME=root DB_PASSWORD=admin JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem ./mvnw spring-boot:run` (claves: `docs/setup-prod.md` § 7)
 - Solo compilar (útil para verificar MapStruct): `./mvnw compile`
 - Stack de producción en local (MySQL con volumen + API en `prod` + front de `../fitness-web` + Caddy en `:80`; solo Caddy publica puertos): `docker compose -f compose.prod.yaml -f compose.build.yaml up -d --build` (variables en `.env`, plantilla en `.env.example`; ver `docs/setup-prod.md`). `compose.prod.yaml` solo usa imágenes de GHCR (`ghcr.io/fandikoos/fitness-api:${API_TAG}` y `fitness-web:${WEB_TAG}`) y es el del servidor; `compose.build.yaml` añade el `build:` para el PC (las imágenes publicadas son solo arm64)
-- Publicación: el job `publish` de `.github/workflows/ci.yml` (solo en push a `main`, tras `test`) construye la imagen en un runner ARM y la sube a GHCR con tags `sha-<7>` y `latest`, usando el `GITHUB_TOKEN` (sin secretos propios)
-- Despliegue: el job `deploy` de `ci.yml` (tras `publish`) llama a `.github/workflows/deploy.yml` (reutilizable y lanzable a mano con un tag para el rollback): SSH como `deploy` (clave con `command=` forzado → `sudo -u dani ops/deploy.sh <api|web> <sha-xxxxxxx>`), que cambia el tag en el `.env`, `pull` + `up --wait` y vuelve solo al tag anterior si no queda healthy; después prueba de humo por HTTPS. Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` en el environment `production`. Ver `docs/runbook-servidor.md` § 13. Las migraciones de Flyway deben ser compatibles hacia atrás (expand and contract) para que el rollback funcione
+- Publicación: el job `publish` de `.github/workflows/ci-workout.yml` (solo en push a `main` que toque `workout-service/` o el propio workflow, tras `test-workout`) construye la imagen en un runner ARM y la sube a GHCR con tags `sha-<7>` y `latest`, usando el `GITHUB_TOKEN` (sin secretos propios)
+- Despliegue: el job `deploy` de `ci-workout.yml` (tras `publish`) llama a `.github/workflows/deploy.yml` (reutilizable y lanzable a mano con un servicio y un tag para el rollback): SSH como `deploy` (clave con `command=` forzado → `sudo -u dani ops/deploy.sh <api|web|progress|gateway> <sha-xxxxxxx>`), que cambia el tag en el `.env`, `pull` + `up --wait` y vuelve solo al tag anterior si no queda healthy; después prueba de humo por HTTPS. Secretos `SSH_KEY` y `SSH_KNOWN_HOSTS` en el environment `production`. Ver `docs/runbook-servidor.md` § 13. Las migraciones de Flyway deben ser compatibles hacia atrás (expand and contract) para que el rollback funcione
 
 ## Manejo de errores
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:

@@ -1,19 +1,33 @@
 name: Deploy
 
-# Despliega una versión del API en el servidor de producción y comprueba que responde.
+# Despliega una versión de UN servicio en el servidor de producción y comprueba que responde.
 # Se lanza de dos formas:
-#   - Sola, desde ci.yml (job "deploy"), después de publicar la imagen de cada merge a main.
-#   - A mano, desde Actions → Deploy → Run workflow, con el tag que quieras: así se vuelve a una
-#     versión anterior (rollback). Ver docs/runbook-servidor.md § 13.
+#   - Sola, desde el CI de cada servicio (ci-workout.yml..., job "deploy"), después de publicar la imagen de cada merge a main.
+#   - A mano, desde Actions → Deploy → Run workflow, con el servicio y el tag que quieras: así se
+#     vuelve a una versión anterior (rollback). Ver docs/runbook-servidor.md § 13.
 on:
   workflow_call:
     inputs:
+      # workflow_call no admite "choice": aquí es texto, y lo valida el paso "Ruta de salud".
+      service:
+        description: 'Servicio a desplegar (api, progress o gateway)'
+        required: true
+        type: string
       tag:
         description: 'Tag de la imagen (sha-xxxxxxx)'
         required: true
         type: string
   workflow_dispatch:
     inputs:
+      # Desplegable en la web de GitHub. "web" no está: se despliega desde su repo (fitness-web).
+      service:
+        description: 'Servicio a desplegar (api = workout-service)'
+        required: true
+        type: choice
+        options:
+          - api
+          - progress
+          - gateway
       tag:
         description: 'Tag a desplegar (sha-xxxxxxx). Para volver atrás, el de la versión anterior.'
         required: true
@@ -31,20 +45,36 @@ jobs:
     environment:
       name: production
       url: https://forja-gym.duckdns.org
-    # Nunca dos despliegues a la vez desde este repo: el segundo espera a que acabe el primero.
-    # (Entre repos distintos lo controla deploy.sh en el servidor con un candado.)
+    # Un grupo por servicio: GitHub guarda una sola ejecución en espera por grupo, y con uno común
+    # un despliegue de progress en cola podría cancelar uno de api. Que no haya dos despliegues a la
+    # vez en el servidor (de otro servicio o del front) lo asegura el candado de deploy.sh.
     concurrency:
-      group: production
+      group: production-${{ inputs.service }}
       cancel-in-progress: false
     env:
       SSH_HOST: forja-gym.duckdns.org
       SSH_USER: deploy
       APP_URL: https://forja-gym.duckdns.org
-      # El input pasa por una variable de entorno y no directamente dentro de "run:": así un valor
+      # Los inputs pasan por variables de entorno y no directamente dentro de "run:": así un valor
       # raro nunca se interpreta como parte del script (inyección en GitHub Actions).
+      SERVICE: ${{ inputs.service }}
       TAG: ${{ inputs.tag }}
 
     steps:
+      # Ruta de salud que comprueba la prueba de humo. Va lo primero para que un servicio desconocido
+      # falle antes de tocar el servidor. Las rutas son las que publica Caddy (ADR-0006).
+      # OJO: cuando el gateway esté delante, /actuator/health será la SUYA, y la de "api" tendrá que
+      # pasar a /api/workout-service/health (si no, se comprobaría el gateway y no el API).
+      - name: Ruta de salud
+        run: |
+          case "$SERVICE" in
+            api)      path=/actuator/health ;;
+            progress) path=/api/progress-service/health ;;
+            gateway)  path=/actuator/health ;;
+            *) echo "ERROR: servicio no válido: '$SERVICE' (api, progress o gateway)"; exit 1 ;;
+          esac
+          echo "HEALTH_URL=$APP_URL$path" >> "$GITHUB_ENV"
+
       # La clave privada del usuario "deploy" y la huella del servidor salen de los secretos.
       # known_hosts con la huella REAL (no StrictHostKeyChecking=no): si alguien se hiciera pasar
       # por el servidor, la conexión fallaría en vez de mandarle nada.
@@ -64,7 +94,7 @@ jobs:
       - name: Desplegar
         run: |
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$SSH_USER@$SSH_HOST" "api $TAG"
+            "$SSH_USER@$SSH_HOST" "$SERVICE $TAG"
 
       # Prueba de humo: lo que vería un usuario, a través de Caddy y HTTPS. Reintenta durante
       # 2 minutos por si el contenedor tarda en atender. Si no responde "UP", el job falla.
@@ -73,14 +103,14 @@ jobs:
           for i in $(seq 1 24); do
             # La respuesta se guarda en una variable y se comprueba después (no "curl | grep -q":
             # con pipefail, si grep acaba antes de leerlo todo, curl falla aunque la respuesta sea buena).
-            if body="$(curl -fsS --max-time 5 "$APP_URL/actuator/health")" && [[ "$body" == *'"status":"UP"'* ]]; then
-              echo "OK: $APP_URL/actuator/health responde UP"
+            if body="$(curl -fsS --max-time 5 "$HEALTH_URL")" && [[ "$body" == *'"status":"UP"'* ]]; then
+              echo "OK: $HEALTH_URL responde UP"
               exit 0
             fi
             echo "Intento $i: todavía no responde UP"
             sleep 5
           done
-          echo "ERROR: la app no responde UP tras 2 minutos"
+          echo "ERROR: $HEALTH_URL no responde UP tras 2 minutos"
           exit 1
 
       # Siempre (aunque falle algo): no dejar la clave en disco. El runner se destruye al acabar,

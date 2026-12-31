@@ -1,6 +1,6 @@
 # Fitness API
 
-![CI](https://github.com/Fandikoos/fitness-api/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/Fandikoos/fitness-api/actions/workflows/ci-workout.yml/badge.svg)
 
 Backend de **Fitness App**: microservicios con Spring Boot 4 (Java 21). Proyecto de aprendizaje de arquitectura de microservicios.
 
