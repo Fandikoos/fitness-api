@@ -638,7 +638,8 @@ docker compose -f compose.prod.yaml -f compose.build.yaml down -v       # ⚠️
 
 - ~~**Proxy (Caddy)** delante del API y del front~~ → hecho en § 8.
 - ~~**Front** (`fitness-web`) con su imagen Nginx, en el mismo compose~~ → hecho en § 8.
-- **Backups** del volumen de MySQL (`mysqldump` periódico): un volumen no es una copia de seguridad.
+- ~~**Backups** del volumen de MySQL (`mysqldump` periódico): un volumen no es una copia de seguridad~~ → hecho en
+  `runbook-servidor.md` § 12.
 
 ---
 

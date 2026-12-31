@@ -17,7 +17,9 @@ y errores comunes. Orientado a entender el "por que", no solo el "como".
 
 ---
 
-## JPA vs Hibernate — que es cada cosa {#jpa-vs-hibernate}
+<a id="jpa-vs-hibernate"></a>
+
+## JPA vs Hibernate — que es cada cosa
 
 **JPA (Jakarta Persistence API)** es una **especificacion** — un conjunto de interfaces
 y anotaciones que definen COMO deberia funcionar la persistencia en Java. No tiene codigo
@@ -48,7 +50,9 @@ practica depender de las interfaces JPA.
 
 ---
 
-## Lazy vs Eager — estrategias de carga {#lazy-vs-eager}
+<a id="lazy-vs-eager"></a>
+
+## Lazy vs Eager — estrategias de carga
 
 Cuando una entidad tiene relaciones (@OneToMany, @ManyToOne, etc.), Hibernate necesita
 saber CUANDO cargar los datos relacionados. Tiene dos estrategias:
@@ -57,21 +61,21 @@ saber CUANDO cargar los datos relacionados. Tiene dos estrategias:
 
 ```java
 @OneToMany(fetch = FetchType.EAGER)
-private List<ExerciseEntity> exercises;
+private List<RoutineExerciseEntity> routineExercises;
 ```
 
-Cuando cargas una Routine, Hibernate SIEMPRE carga tambien todos sus Exercises,
+Cuando cargas una Routine, Hibernate SIEMPRE carga tambien todos sus RoutineExercises,
 aunque no los necesites. Hace un JOIN o queries adicionales automaticamente.
 
 ### FetchType.LAZY — "carga solo cuando lo pidas"
 
 ```java
 @OneToMany(fetch = FetchType.LAZY)
-private List<ExerciseEntity> exercises;
+private List<RoutineExerciseEntity> routineExercises;
 ```
 
-Cuando cargas una Routine, Hibernate NO carga los Exercises. Solo los carga cuando
-accedes a `routine.getExercises()` por primera vez. Mientras tanto, ese campo contiene
+Cuando cargas una Routine, Hibernate NO carga los RoutineExercises. Solo los carga cuando
+accedes a `routine.getRoutineExercises()` por primera vez. Mientras tanto, ese campo contiene
 un "proxy" — un objeto falso que Hibernate usa como placeholder.
 
 ### Por que LAZY es casi siempre mejor
@@ -110,7 +114,9 @@ los casos de uso, pero incluso asi, un JOIN FETCH explicito es mas claro y contr
 
 ---
 
-## El problema N+1 {#problema-n-plus-1}
+<a id="problema-n-plus-1"></a>
+
+## El problema N+1
 
 Es el error de rendimiento mas comun con Hibernate. Ocurre con relaciones LAZY cuando
 accedes a los datos relacionados dentro de un bucle.
@@ -121,9 +127,9 @@ accedes a los datos relacionados dentro de un bucle.
 // 1 query: SELECT * FROM routines
 List<RoutineEntity> routines = routineRepository.findAll();
 
-// N queries: por cada rutina, SELECT * FROM exercises WHERE routine_id = ?
+// N queries: por cada rutina, SELECT * FROM routine_exercises WHERE routine_id = ?
 for (RoutineEntity routine : routines) {
-    System.out.println(routine.getExercises().size()); // Aqui dispara la query
+    System.out.println(routine.getRoutineExercises().size()); // Aqui dispara la query
 }
 ```
 
@@ -136,7 +142,7 @@ Usas una query JPQL con `JOIN FETCH` para traer todo en una sola query:
 
 ```java
 // En tu repositorio:
-@Query("SELECT r FROM RoutineEntity r JOIN FETCH r.exercises")
+@Query("SELECT r FROM RoutineEntity r JOIN FETCH r.routineExercises")
 List<RoutineEntity> findAllWithExercises();
 ```
 
@@ -198,7 +204,9 @@ optimizacion transparente que se activa con una sola linea de configuracion.
 
 ---
 
-## open-in-view — por que lo desactivamos {#open-in-view}
+<a id="open-in-view"></a>
+
+## open-in-view — por que lo desactivamos
 
 Spring Boot tiene `spring.jpa.open-in-view=true` por defecto. Esto mantiene la
 sesion de Hibernate abierta durante TODA la peticion HTTP, incluyendo la fase de
@@ -215,7 +223,7 @@ Peticion HTTP
   |     |
   |     +-- Serializacion a JSON (sesion abierta, SIN transaccion)
   |           |
-  |           +-- Jackson accede a routine.getExercises()
+  |           +-- Jackson accede a routine.getRoutineExercises()
   |           +-- Hibernate dispara una query AQUI, fuera del service
   |           +-- Esto funciona pero es impredecible y dificil de debuggear
   |
@@ -242,7 +250,9 @@ la entidad a un objeto plano DENTRO del service, antes de salir de la transaccio
 
 ---
 
-## Dirty checking — por que create usa save() y update no {#dirty-checking}
+<a id="dirty-checking"></a>
+
+## Dirty checking — por que create usa save() y update no
 
 En `MeasureServiceImpl`, `create` llama a `save()` pero `update` no, y aun asi los cambios
 se guardan. La clave es si Hibernate **conoce** la entidad o no.
@@ -299,7 +309,9 @@ un `UPDATE`. Si repites la misma peticion, solo saldra el `SELECT`, porque ya no
 
 ---
 
-## Buenas practicas con entidades {#buenas-practicas-entidades}
+<a id="buenas-practicas-entidades"></a>
+
+## Buenas practicas con entidades
 
 ### 1. Nunca exponer entidades en el API
 
@@ -343,18 +355,19 @@ public class RoutineEntity {
 `CascadeType.ALL` es comodo pero puede ser peligroso si no se entiende bien:
 
 ```java
-// CascadeType.ALL = las operaciones sobre Routine se propagan a Exercise
-// Si guardas una Routine, tambien guarda sus Exercises (bien)
-// Si BORRAS una Routine, tambien BORRA todos sus Exercises (puede ser lo que quieres o no)
+// CascadeType.ALL = las operaciones sobre Routine se propagan a RoutineExercise
+// Si guardas una Routine, tambien guarda sus RoutineExercises (bien)
+// Si BORRAS una Routine, tambien BORRA todos sus RoutineExercises (puede ser lo que quieres o no)
 @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
-private List<ExerciseEntity> exercises;
+private List<RoutineExerciseEntity> routineExercises;
 ```
 
 - **cascade** propaga operaciones (save, delete, etc.) del padre al hijo
 - **orphanRemoval** elimina hijos que se quitan de la lista del padre
 
-En nuestro proyecto lo usamos en Routine -> Exercise -> ExerciseSet porque tiene
-sentido: si borras una rutina, borras sus ejercicios. Pero no pongas
+En nuestro proyecto lo usamos en Program -> Routine -> RoutineExercise -> ExerciseSet (y en el arbol
+de WorkoutSession) porque tiene sentido: si borras una rutina, borras sus ejercicios asignados. El
+catalogo (ExerciseTemplate) no se borra: se referencia sin cascade. No pongas
 `CascadeType.ALL` en todas las relaciones por defecto — piensa si realmente
 quieres propagar borrados.
 
@@ -363,26 +376,28 @@ quieres propagar borrados.
 Cuidado con `@ToString` de Lombok en entidades con relaciones:
 
 ```java
-// MAL: si RoutineEntity.toString() incluye exercises,
-// y ExerciseEntity.toString() incluye routine,
+// MAL: si RoutineEntity.toString() incluye routineExercises,
+// y RoutineExerciseEntity.toString() incluye routine,
 // tienes un bucle infinito -> StackOverflowError
 @ToString
 @Entity
 public class RoutineEntity {
     @OneToMany
-    private List<ExerciseEntity> exercises; // toString llama a exercise.toString()...
+    private List<RoutineExerciseEntity> routineExercises; // toString llama al toString de cada hijo...
 }
 ```
 
 Solucion: excluir las relaciones del toString.
 
 ```java
-@ToString(exclude = "exercises")
+@ToString(exclude = "routineExercises")
 ```
 
 ---
 
-## Errores comunes {#errores-comunes}
+<a id="errores-comunes"></a>
+
+## Errores comunes
 
 ### LazyInitializationException
 

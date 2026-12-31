@@ -16,7 +16,9 @@
 
 ---
 
-## Estereotipos: @Component, @Service, @Repository, @Controller {#estereotipos}
+<a id="estereotipos"></a>
+
+## Estereotipos: @Component, @Service, @Repository, @Controller
 
 Estas cuatro anotaciones hacen lo mismo a nivel técnico: le dicen a Spring
 "escaneame, crea una instancia mía y guárdala en el contenedor".
@@ -90,7 +92,9 @@ Spring no la encontraría y tendrías un `NoSuchBeanDefinitionException`.
 
 ---
 
-## @Configuration y @Bean — cuándo usar cada uno {#configuration-bean}
+<a id="configuration-bean"></a>
+
+## @Configuration y @Bean — cuándo usar cada uno
 
 Hay dos formas de registrar beans. Confundirlas es uno de los errores más frecuentes.
 
@@ -178,7 +182,9 @@ entre sí, el proxy importa. Si no, la diferencia es irrelevante para el resulta
 
 ---
 
-## @RestController y @RequestMapping {#rest}
+<a id="rest"></a>
+
+## @RestController y @RequestMapping
 
 ### @RestController
 
@@ -224,7 +230,9 @@ Usa siempre las variantes: son más legibles y explícitas.
 
 ---
 
-## @Transactional {#transactional}
+<a id="transactional"></a>
+
+## @Transactional
 
 ### Qué hace
 
@@ -327,7 +335,9 @@ así que el comportamiento por defecto es el correcto.
 
 ---
 
-## @ExceptionHandler y @RestControllerAdvice {#exception-handler}
+<a id="exception-handler"></a>
+
+## @ExceptionHandler y @RestControllerAdvice
 
 ### El problema que resuelven
 
@@ -365,8 +375,8 @@ public class GlobalExceptionHandler {
                 "Not Found",
                 ex.getMessage(),
                 null,
-                LocalDateTime.now(),
-                request.getDescription(false)  // "uri=/api/routines/5"
+                Instant.now(),
+                extractPath(request)  // "/api/workout-service/routines/5"
         );
         return new ResponseEntity<>(error, HttpStatus.NOT_FOUND);
     }
@@ -401,13 +411,30 @@ Cliente recibe: HTTP 409 + JSON { "status": 409, "error": "Conflict", ... }
 | `BusinessValidationException`    | 422  | Regla de negocio violada dentro del request    |
 | `ConflictException`              | 409  | Choque con estado existente en la BD           |
 | `DataIntegrityViolationException`| 409  | Constraint de BD violada (red de seguridad)    |
+| `InvalidInviteCodeException`     | 403  | Código de invitación del registro incorrecto   |
+| `AccessDeniedException`          | 403  | Falta el rol que exige `@PreAuthorize`         |
+| `AuthenticationException`        | 401  | Email o contraseña incorrectos en el login     |
+| `NoResourceFoundException`       | 404  | La ruta no existe                              |
 | `MethodArgumentNotValidException`| 400  | Bean Validation fallida (@NotNull, @Size, etc) |
+| `MethodArgumentTypeMismatchException` | 400 | Un parámetro no tiene el tipo esperado     |
+| `MissingServletRequestParameterException` | 400 | Falta un `@RequestParam` obligatorio   |
+| `HttpMessageNotReadableException` | 400 | El JSON está mal formado o un enum no es válido |
+| `Exception` (cualquier otra)     | 500  | Error inesperado: mensaje genérico y traza en el log |
+
+Los 401 y 403 que se deciden en los filtros de Spring Security (sin token, token caducado) y el 429 del límite
+de intentos no pasan por este handler: ver [`spring-security.md` § 4](spring-security.md#4-errores-de-seguridad-401-y-403).
 
 ---
 
-## Próximas anotaciones (se añadirán cuando se usen en el proyecto)
+## Anotaciones pendientes de documentar
 
-- `@Valid` / `@Validated` — activar Bean Validation en controllers
-- `@Value` — inyectar propiedades de `application.properties` en beans
+Ya se usan, pero falta explicarlas aquí:
+
+- `@Valid` / `@Validated` — activar Bean Validation en controllers y en las clases de propiedades
+- `@Value` — inyectar propiedades de `application.properties` en beans (ej. `ClockConfig`)
+- `@ConfigurationProperties` — agrupar propiedades en un record (ej. `JwtProperties`, `AuthProperties`)
+
+Todavía no se usan:
+
 - `@EnableRabbit` / `@RabbitListener` — cuando se integre RabbitMQ
 - `@CircuitBreaker` (Resilience4j) — cuando se implemente tolerancia a fallos

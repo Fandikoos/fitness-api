@@ -71,8 +71,8 @@ usan `${NOMBRE_VARIABLE}` y el valor real se pasa en el momento de arrancar.
 como variables de entorno del proceso y sustituye `${DB_USERNAME}` con el valor real.
 
 **En producción (Docker)**, `compose.yaml` las inyecta directamente en el contenedor.
-La única variable que Docker Compose lee de un archivo `.env` es `MYSQL_ROOT_PASSWORD`
-(para configurar la contraseña de MySQL al crear el contenedor). Spring Boot nunca lee el `.env` directamente.
+Del archivo `.env`, `compose.yaml` lee `MYSQL_ROOT_PASSWORD` (la contraseña de MySQL al crear el contenedor) y,
+si está, `JWT_KEYS_DIR` (la carpeta de las claves RSA). Spring Boot nunca lee el `.env` directamente.
 
 ### 3. Levantar MySQL con Docker
 
@@ -132,13 +132,27 @@ La aplicación estará disponible en `http://localhost:8080`.
 
 ### 5. Probar que funciona
 
-Puedes hacer una petición para crear un ejercicio:
+Comprueba que la app está viva (este endpoint es público):
 
 ```bash
-curl -X POST http://localhost:8080/api/exercises \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Press Banca", "muscleGroup": "CHEST", "exerciseType": "STRENGTH"}'
+curl http://localhost:8080/actuator/health   # {"status":"UP"}
 ```
+
+El resto de endpoints exigen un token. Regístrate (en dev el código de invitación es `gym-dev`), haz login y úsalo:
+
+```bash
+curl -X POST http://localhost:8080/api/workout-service/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"dani@a.com","password":"12345678","displayName":"Dani","inviteCode":"gym-dev"}'
+
+curl -X POST http://localhost:8080/api/workout-service/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"dani@a.com","password":"12345678"}'       # devuelve el accessToken
+
+curl http://localhost:8080/api/workout-service/exercise-templates -H "Authorization: Bearer <accessToken>"
+```
+
+También se puede hacer desde Swagger UI: `http://localhost:8080/swagger-ui.html` (ver [`jwt.md` § 9](jwt.md#9-swagger-y-pruebas-a-mano)).
 
 ---
 
@@ -194,6 +208,9 @@ SPRING_DATASOURCE_URL=jdbc:mysql://localhost:3307/workout_db \
 SPRING_DATASOURCE_USERNAME=root \
 SPRING_DATASOURCE_PASSWORD=admin \
 CORS_ORIGIN=http://localhost:4200 \
+INVITE_CODE=gym-local \
+JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem \
+JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem \
 ./mvnw spring-boot:run
 ```
 
@@ -204,6 +221,9 @@ $env:SPRING_DATASOURCE_URL="jdbc:mysql://localhost:3307/workout_db"
 $env:SPRING_DATASOURCE_USERNAME="root"
 $env:SPRING_DATASOURCE_PASSWORD="admin"
 $env:CORS_ORIGIN="http://localhost:4200"
+$env:INVITE_CODE="gym-local"
+$env:JWT_PRIVATE_KEY_PATH="keys/jwt-private.pem"
+$env:JWT_PUBLIC_KEY_PATH="keys/jwt-public.pem"
 ./mvnw spring-boot:run
 ```
 
@@ -238,8 +258,9 @@ El servicio `springboot` tiene `profiles: [app]` en `compose.yaml` y queda fuera
 - `docker compose down -v` → elimina también los volúmenes (datos persistidos).
 
 Si quieres que tus datos sobrevivan a un `down`, necesitas configurar un volumen
-en el `compose.yaml`. Por ahora no es necesario — Hibernate recrea las tablas cada
-vez que arranca gracias a `ddl-auto=update`.
+en el `compose.yaml`. Por ahora no es necesario: al arrancar con la base de datos vacía, Flyway
+crea las tablas y el catálogo de ejercicios con las migraciones de `db/migration/`. Hibernate no toca
+el esquema: solo comprueba que coincide con las entidades (`ddl-auto=validate`).
 
 ---
 
@@ -248,7 +269,7 @@ vez que arranca gracias a `ddl-auto=update`.
 ### "Port 3307 already in use"
 Algo ya está usando el puerto 3307 en tu máquina. Opciones:
 - Identifica y para el proceso que lo usa
-- O cambia el puerto en `compose.yaml` (ej. `3308:3306`) y actualiza la URL en `application.properties` para que coincida
+- O cambia el puerto en `compose.yaml` (ej. `3308:3306`) y actualiza la URL en `application-dev.properties` para que coincida
 
 ### "Connection refused" al arrancar Spring Boot
 MySQL puede tardar unos segundos en estar listo. Espera un momento y vuelve a arrancar.

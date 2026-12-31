@@ -43,7 +43,7 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
 
 ## S2 · Dueño filtrado EN LA CONSULTA, lo ajeno = 404 — API1 (BOLA)
 
-- Los datos con dueño (`programs`, `workout_sessions` y todo lo que cuelga de ellos) se leen con un método
+- Los datos con dueño (`programs`, `workout_sessions` y todo lo que cuelga de ellos, y `measures`) se leen con un método
   de repositorio que filtra por el usuario actual:
   `findByIdAndUserId`, `existsByIdAndUserId`, `findAllByUserId`, `findByIdAndProgramUserId`…
   El id de usuario sale de `currentUser.idUser()`.
@@ -90,7 +90,7 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
   `passwordHash`, `active` (cuando tiene su propio endpoint)…
 - El dueño sale del JWT: `entity.setUser(userRepository.getReferenceById(currentUser.idUser()))`.
 - En los mappers, los campos que decide el servidor van con `@Mapping(target = "...", ignore = true)` en `toEntity`.
-- ✅ Correcto (`AuthServiceImpl.register`): `RegisterRequest` solo tiene email, password y displayName;
+- ✅ Correcto (`AuthServiceImpl.register`): `RegisterRequest` solo tiene email, password, displayName e inviteCode;
   el servicio pone `user.setRole(Role.USER)`, así que nadie puede registrarse como ADMIN.
 - 🚩 Señales de alarma: `Role role` o `Long userId` en un record de request; un mapper que copia `user`/`role`;
   falta `@Valid`; strings sin `@Size(max)` (→ 500 de la BD en vez de 400, y payloads sin límite);
@@ -145,8 +145,9 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
 - Los bodies con listas llevan `@Size(max = …)` en la lista cuando hay un límite razonable.
 - 🚩 Señales de alarma: un `GET` nuevo que devuelve `List<…>` de algo que crece cada día (ej. "todas mis sesiones");
   un parámetro `size` sin máximo; un bucle de consultas por elemento (N+1) sobre listas cuyo tamaño controla el usuario.
-- Hueco conocido: todavía no hay rate limiting (tarjeta de Bucket4j), así que `POST /auth/login` admite fuerza bruta.
-  No lo señales en cada PR; sí si el cambio añade otro endpoint público costoso.
+- `/auth/**` está limitado a 10 intentos por IP y minuto (`AuthRateLimitFilter`, 429 con `Retry-After`; `docs/spring-security.md § 12`).
+  El resto del API no tiene límite: señálalo si el cambio añade un endpoint público costoso fuera de `/auth/**`, o si
+  quita o relaja el filtro.
 
 ## S10 · Los tests demuestran la regla de seguridad — todos
 
@@ -165,7 +166,7 @@ Explicaciones largas: `docs/spring-security.md`, `docs/jwt.md`.
 ## Referencia rápida: el olor a BOLA
 
 La regresión más probable en este proyecto. En un diff, busca estas llamadas sobre entidades con dueño
-(`Program`, `Routine`, `RoutineExercise`, `ExerciseSet`, `WorkoutSession`, `LoggedExercise`, `LoggedSet`):
+(`Program`, `Routine`, `RoutineExercise`, `ExerciseSet`, `WorkoutSession`, `LoggedExercise`, `LoggedSet`, `Measure`):
 
 ```
 findById(   findAll(   existsById(   deleteById(   getReferenceById(   @Query(

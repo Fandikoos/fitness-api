@@ -19,7 +19,7 @@ tendríamos que escribir a mano código repetitivo como:
 ```java
 // Sin MapStruct: tedioso y propenso a errores
 ExerciseSetEntity entity = new ExerciseSetEntity();
-entity.setNumberSet(request.setNumberSet());
+entity.setNumberSet(request.numberSet());
 entity.setWeightKg(request.weightKg());
 entity.setReps(request.reps());
 entity.setRpe(request.rpe());
@@ -55,7 +55,11 @@ ProgramMapper (uses RoutineMapper)
 
 ---
 
-## Los 5 mappers del proyecto
+## Los mappers de planificación
+
+Son los cinco del árbol de rutinas. El proyecto tiene otros cinco que siguen el mismo patrón:
+`WorkoutSessionMapper`, `LoggedExerciseMapper` y `LoggedSetMapper` (sesiones), `MeasureMapper` (medidas
+corporales) y `UserMapper` (registro).
 
 ### 1. ExerciseSetMapper (el más simple)
 
@@ -167,6 +171,7 @@ public interface ProgramMapper {
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "routines", ignore = true)
+    @Mapping(target = "user", ignore = true)
     ProgramEntity toEntity(ProgramRequest request);
 
     List<ProgramResponse> toResponseList(List<ProgramEntity> entities);
@@ -178,7 +183,8 @@ hijas, que a su vez delega a los mappers inferiores. Así se convierte el árbol
 automáticamente.
 
 Las rutinas se ignoran en `toEntity()` porque no se crean inline con el programa — se
-gestionan por separado (un programa se crea primero, y luego se le añaden rutinas).
+gestionan por separado (un programa se crea primero, y luego se le añaden rutinas). Y `user` se ignora
+porque el dueño lo pone el servicio a partir del JWT, nunca el request.
 
 ---
 
@@ -281,7 +287,7 @@ se establecen directamente al construir la entidad en el servicio.
 ### Crear un programa (solo mapea nombre y descripción)
 
 ```
-POST /api/programs
+POST /api/workout-service/programs
 { "name": "Push Pull Legs", "description": "Rutina PPL de 6 días" }
 
 ProgramRequest → ProgramMapper.toEntity() → ProgramEntity (sin rutinas, se añaden después)
@@ -290,7 +296,7 @@ ProgramRequest → ProgramMapper.toEntity() → ProgramEntity (sin rutinas, se a
 ### Obtener un programa con todo el árbol
 
 ```
-GET /api/programs/1
+GET /api/workout-service/programs/1
 
 ProgramEntity
   │
@@ -304,7 +310,7 @@ ProgramEntity
   │              ├─ ExerciseTemplateEntity → delega a ExerciseTemplateMapper.toResponse()
   │              │    └─ Mapea name, muscleGroup, imageUrl, videoUrl
   │              └─ Para cada ExerciseSetEntity → delega a ExerciseSetMapper.toResponse()
-  │                   └─ Mapea setNumberSet, weightKg, reps, rpe
+  │                   └─ Mapea numberSet, weightKg, reps, rpe
   │
   └─ Resultado: ProgramResponse con todo el árbol convertido a DTOs
 ```
@@ -319,8 +325,7 @@ workout-service/target/generated-sources/annotations/com/fitness/workout/mapper/
 ├── ExerciseSetMapperImpl.java
 ├── ExerciseTemplateMapperImpl.java
 ├── ProgramMapperImpl.java
-├── RoutineExerciseMapperImpl.java
-└── RoutineMapperImpl.java
+└── ...                          (uno por cada mapper)
 ```
 
 Puedes consultarlos en cualquier momento para entender exactamente qué está haciendo.

@@ -7,7 +7,7 @@ Todo lo específico del token (qué es un JWT, firma, secreto, login, roles, ref
 **[`jwt.md`](jwt.md)**. Este documento cubre lo general.
 
 > **Estado actual:** login con `POST /auth/login` → **JWT**; el resto de endpoints exigen
-> `Authorization: Bearer <token>`. Programas y sesiones tienen dueño (cada usuario ve solo lo suyo).
+> `Authorization: Bearer <token>`. Programas, sesiones y medidas tienen dueño (cada usuario ve solo lo suyo).
 > El catálogo de ejercicios lo lee cualquiera, pero solo un **ADMIN** lo modifica (`@PreAuthorize`, § 11).
 
 ---
@@ -82,7 +82,7 @@ CORS** aunque el token fuera bueno. Por eso el `CorsFilter` va **el primero** de
 | Fichero | Rol |
 |---|---|
 | `config/SecurityConfig.java` | `SecurityFilterChain` (reglas y filtros), `PasswordEncoder`, `AuthenticationManager` |
-| `config/JwtConfig.java` / `JwtProperties.java` | `JwtEncoder`, `JwtDecoder`, converter de roles, secreto → ver [`jwt.md`](jwt.md) |
+| `config/JwtConfig.java` / `JwtProperties.java` | `JwtEncoder`, `JwtDecoder`, converter de roles, claves RSA → ver [`jwt.md`](jwt.md) |
 | `config/CorsConfig.java` | Bean `CorsConfigurationSource` que usa el `CorsFilter` |
 | `config/OpenApiConfig.java` | Esquema `bearerAuth` → botón **Authorize** en Swagger UI |
 | `security/SecurityUser.java` | Adaptador `UserEntity` → `UserDetails` (solo en el login) |
@@ -92,6 +92,9 @@ CORS** aunque el token fuera bueno. Por eso el `CorsFilter` va **el primero** de
 | `security/JsonAccessDeniedHandler.java` | 403 con `ErrorResponse` |
 | `security/SecurityErrorResponseWriter.java` | Escribe el `ErrorResponse` desde un filtro (lo usan los dos anteriores) |
 | `entity/UserEntity.java` · `enums/Role.java` | Usuario en BD (tabla `users`, `V9__users.sql`) y `USER`/`ADMIN` |
+| `security/CurrentUser.java` | Id del usuario de la petición actual (`sub` del token) → ver [`jwt.md` § 8](jwt.md#8-roles-del-claim-a-las-authorities) |
+| `security/AuthRateLimitFilter.java` / `AuthRateLimiter.java` | Límite de intentos por IP en `/auth/**` (→ 429, § 12) |
+| `config/AuthProperties.java` · `validation/InviteCodeValidator.java` | Código de invitación del registro (→ 403, § 12) |
 | `util/EmailUtils.java` | Normaliza el email (`trim` + minúsculas) en registro **y** login |
 | `validation/UserValidator.java` | Email no duplicado (→ 409) |
 | `service/AuthService(Impl).java` | Registro y login |
@@ -397,8 +400,8 @@ que aplica CORS en el `DispatcherServlet`, **después** de la seguridad: el pref
 - **MockMvc** no arranca un servidor, pero **sí** pasa por los filtros: un 401 aquí es el que vería un cliente.
 - **`@Transactional`** en la clase de integración hace rollback tras cada test (MockMvc corre en el mismo
   hilo), así que cada test empieza con la tabla `users` vacía.
-- **Secreto JWT en tests**: lo genera `TestcontainersConfiguration` al azar con un `DynamicPropertyRegistrar`.
-  No hay ningún secreto versionado.
+- **Claves JWT en tests**: `TestcontainersConfiguration` genera un par RSA nuevo en cada ejecución con un
+  `DynamicPropertyRegistrar`. No hay ninguna clave versionada.
 
 ---
 
@@ -722,7 +725,8 @@ Tests: `SecurityIntegrationTest` (403, 429, IPs independientes), `AuthRateLimite
 
 ## 13. Qué viene después
 
-- **Login y registro en Angular**: dónde guardar el token ([`jwt.md` § 12](jwt.md#12-limitaciones-y-siguientes-pasos)).
+- **`progress-service`** validará los tokens solo con la clave pública (ADR-0005).
+- **Gateway**: también validará el JWT, y CORS pasará de `workout-service` al gateway (ADR-0006).
 
 ## Referencias
 

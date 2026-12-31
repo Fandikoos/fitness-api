@@ -549,7 +549,7 @@ ls -l .env       # debe mostrar -rw-------
 - `API_TAG` y `WEB_TAG` no son secretos: dicen **qué versión** de cada imagen se despliega
   (ver § 11.3). `latest` vale para empezar; al actualizar se pone el tag exacto (§ 11.5).
 
-> 🔑 Los tres secretos están guardados también en el **gestor de contraseñas**. Si se perdiera
+> 🔑 Los secretos están guardados también en el **gestor de contraseñas**. Si se perdiera
 > el servidor, sin ellos no se podría restaurar una copia de la base de datos.
 
 > 📍 **Todos los comandos `docker compose` se ejecutan en `~/fitness-app/fitness-api`.**
@@ -660,18 +660,18 @@ docker image prune -f                               # borra las imágenes viejas
 
 **Volver a la versión anterior (rollback).** Es lo mismo, pero con el tag anterior: como cada
 versión tiene su propio tag, la imagen vieja sigue en GHCR. Ojo: si la versión nueva aplicó una
-migración que borra columnas o tablas, la anterior puede no arrancar (lo trata la tarjeta de
-despliegue automático).
+migración que borra columnas o tablas, la anterior puede no arrancar (§ 13.0, "El problema de
+Flyway y el rollback").
 
 Los datos no se pierden: viven en el volumen `mysql-data`, no dentro del contenedor. Si hay
 migraciones nuevas, Flyway aplica **solo las nuevas** al arrancar el API.
 
-### 11.6 Cualquiera puede registrarse (temporal)
+### 11.6 Cerrar el registro del todo
 
-Hasta la tarjeta *"Proteger el login y el registro frente a abusos"* (`INVITE_CODE`), cualquier
-persona que llegue a la web puede crear una cuenta. Es una fase de pruebas y se acepta.
+Para crear una cuenta hace falta el código `INVITE_CODE` (`docs/spring-security.md` § 12). Si se filtra,
+lo normal es cambiarlo (§ 11.2).
 
-Si hiciera falta cerrarlo antes, se puede bloquear en Caddy, sin tocar el API. Hay que añadir
+Si hiciera falta cerrar el registro por completo, se puede bloquear en Caddy, sin tocar el API. Hay que añadir
 esto al `Caddyfile` del servidor, **antes** del `handle /api/*` (Caddy usa la primera regla que
 coincide):
 
@@ -719,7 +719,7 @@ fuera puede conectarse a él, tampoco desde el PC. Para ver los datos hay que pa
 el SSH: primero se entra al servidor y desde ahí se llega a MySQL.
 
 > **Es producción.** Para mirar, usar solo `SELECT`. El usuario `workout` puede modificar y
-> borrar datos, y todavía no hay copias de seguridad.
+> borrar datos, y la última copia de seguridad es de la noche anterior (§ 12).
 
 #### Opción 1: desde la terminal del servidor (rápida, sin instalar nada)
 

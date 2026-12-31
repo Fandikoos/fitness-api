@@ -105,7 +105,7 @@ Este es un proyecto de aprendizaje, así que:
 - Validaciones de negocio en clases dedicadas bajo `validation/` (ej. `RoutineValidator`, `WorkoutSessionValidator`)
 - Nombres de tests: `should_doX_when_Y()`
 - Commits en español, formato: `tipo: descripción breve` (feat, fix, refactor, docs)
-- Git Flow: ramas de feature desde `main`, PR para mergear — nunca push directo a `main`
+- GitHub Flow (ver `README.md`): ramas de feature desde `main`, PR para mergear — nunca push directo a `main`
 
 ## Migraciones Flyway
 - Cada cambio de esquema requiere un nuevo script `VN__descripcion.sql` en `db/migration/`
@@ -141,7 +141,7 @@ Este es un proyecto de aprendizaje, así que:
 ## Manejo de errores
 - Excepciones custom en `workout-service/src/main/java/com/fitness/workout/exception/`:
   - `EntityNotFoundException` → entidad no encontrada (404)
-  - `BusinessValidationException` → regla de negocio violada (400/422)
+  - `BusinessValidationException` → regla de negocio violada (422)
   - `ConflictException` → conflicto de estado (409, ej. activar un programa cuando ya hay uno activo)
   - `InvalidInviteCodeException` → código de invitación del registro incorrecto (403)
 - `GlobalExceptionHandler` (`config/`) centraliza el mapeo de excepciones a respuestas HTTP con `ErrorResponse`.
@@ -168,6 +168,7 @@ Lista de checks para cualquier PR (lo usa también la revisión automática de C
 - `docs/runbook-servidor.md`: servidor de producción en Oracle Cloud (instancia ARM, IP reservada, SSH endurecido, firewall en dos capas, Docker, DuckDNS `forja-gym.duckdns.org`), cómo recrearlo y cómo desplegar la app a mano (clonar, `.env`, `pull` desde GHCR, actualizar por tag, borrar datos, consultar la BD) y backups/monitorización (§ 12: `ops/backup.sh` y `restore.sh` probados, cron diario, bucket de Object Storage con instance principal sin permiso de borrado, límite de logs `x-logging` en `compose.prod.yaml`, UptimeRobot)
 - `docs/exceptions.md`: manejo de excepciones y GlobalExceptionHandler
 - `docs/spring-annotations.md`: referencia de anotaciones Spring usadas en el proyecto
+- `docs/spring-ioc-container.md`: contenedor IoC, beans, singletons e inyección de dependencias (leer antes que `spring-annotations.md`)
 - `docs/hibernate-jpa.md`: notas sobre JPA, dirty checking, fetch types y cascades
 - `docs/spring-security.md`: cadena de filtros, errores 401/403, registro, BCrypt/DelegatingPasswordEncoder, CORS, CSRF, tests de seguridad y protección de `/auth/**` (código de invitación y rate limiting, § 12)
 - `docs/jwt.md`: qué es un JWT, firma y secreto, encoder/decoder, login, roles, depuración y refresh tokens
