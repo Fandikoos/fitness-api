@@ -4,7 +4,7 @@
 
 Backend de **Fitness App**: microservicios con Spring Boot 4 (Java 21). Proyecto de aprendizaje de arquitectura de microservicios.
 
-- `workout-service`: programas, rutinas, catálogo de ejercicios, series y sesiones de entrenamiento.
+- `workout-service`: programas, rutinas, catálogo de ejercicios, series, sesiones de entrenamiento y medidas corporales.
 - Puesta en marcha en local: [docs/setup-local.md](docs/setup-local.md).
 - Convenciones del código: [CLAUDE.md](CLAUDE.md).
 
@@ -34,7 +34,7 @@ gh pr create --fill                        # o desde la web de GitHub
 ```
 
 1. Abre el PR hacia `main` y rellena la plantilla (qué cambia, tarjeta, cómo probarlo).
-2. Espera a que pasen los checks de la CI (cuando exista).
+2. Espera a que pasen los checks de la CI (`test-workout` es obligatorio para mergear).
 3. Fusiona con **Squash and merge**: `main` queda con un commit por tarjeta.
 4. GitHub borra la rama remota automáticamente. En local: `git switch main && git pull && git branch -d <rama>`.
 

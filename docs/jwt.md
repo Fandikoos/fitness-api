@@ -33,7 +33,7 @@ Authorization: Basic ZGFuaUBhLmNvbToxMjM0NTY3OA==     ← base64("dani@a.com:123
 | Enseñas tu **entrada y el DNI** en la puerta, una sola vez | `POST /auth/login` con email + contraseña |
 | Te ponen una **pulsera** | Recibes un **JWT** |
 | Los de seguridad de cada escenario **solo miran la pulsera**, no vuelven a pedirte el DNI ni llaman a la taquilla | Cada petición lleva el token; la API comprueba la firma **sin consultar la BD** |
-| La pulsera tiene un **sello** que no se puede imitar | El token tiene una **firma** hecha con un secreto que solo tiene el servidor |
+| La pulsera tiene un **sello** que no se puede imitar | El token tiene una **firma** hecha con la clave privada, que solo tiene el servidor |
 | La pulsera es **de un día**: mañana no vale | El token **caduca** (`exp`), en nuestro caso a la hora |
 | Si pierdes la pulsera, quien la encuentre entra… **solo hasta que caduque** | Si roban el token, sirve hasta `exp`. Si roban la contraseña, sirve **para siempre** |
 | La pulsera dice "VIP" o "General" | El token lleva `roles: ["USER"]` |
@@ -41,10 +41,10 @@ Authorization: Basic ZGFuaUBhLmNvbToxMjM0NTY3OA==     ← base64("dani@a.com:123
 
 ```
 1) POST /auth/login   {"email":"dani@a.com","password":"12345678"}
-   ◄── 200 {"accessToken":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIi...","expiresAt":"2026-12-02T11:00:00Z"}
+   ◄── 200 {"accessToken":"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIi...","expiresAt":"2026-12-02T11:00:00Z"}
 
 2) GET /programs
-   Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIi...
+   Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIi...
    ◄── 200   (sin BCrypt y sin consultar la BD)
 ```
 
@@ -328,7 +328,7 @@ token:  { "sub": "1", "roles": ["USER"] }
             └─────────────────► authentication.getName() = "1"
 ```
 
-- **`getName()` = `sub`** = el id del usuario. Es lo que usaremos en "Asociar programas y sesiones a cada usuario".
+- **`getName()` = `sub`** = el id del usuario. Es lo que lee `CurrentUser` para filtrar los datos por dueño (ver abajo).
 - **`FACTOR_BEARER`**: Spring Security 7 añade una authority que dice **con qué mecanismo** se autenticó
   (un login con contraseña llevaría `FACTOR_PASSWORD`). Es la base de su soporte **multifactor (MFA)**,
   donde se puede exigir p. ej. contraseña + código. No lo usamos, pero aparece en los tests.
@@ -489,7 +489,7 @@ se convierte en `InvalidBearerTokenException` → por eso el header de respuesta
 
 ```java
 JWT jwt = parse(token);                 // Base64URL → header + claims. Si no es un JWT → error
-Jwt createdJwt = createJwt(token, jwt); // jwtProcessor.process(...) → VERIFICA LA FIRMA con la SecretKey
+Jwt createdJwt = createJwt(token, jwt); // jwtProcessor.process(...) → VERIFICA LA FIRMA con la clave pública
 return validateJwt(createdJwt);         // JwtValidators.createDefault(): JwtTimestampValidator (exp/nbf, 60 s de margen)…
 ```
 
@@ -559,7 +559,7 @@ Cuando el access caduca:
 
 **Por qué no todavía:** exige una tabla nueva, un endpoint más, rotación y detección de reutilización,
 y decidir dónde lo guarda el front (normalmente una cookie `HttpOnly`, lo que obliga a **reactivar CSRF**
-para ese endpoint). Para aprender y sin front todavía, 1 h y volver a hacer login es suficiente.
+para ese endpoint). Para una app de aprendizaje, 1 h y volver a hacer login es suficiente.
 
 ### HS256 vs RS256
 
@@ -575,15 +575,16 @@ Hasta diciembre de 2026 los tokens se firmaban con HS256. El cambio está decidi
 servicios las descarguen solos. Permite rotar claves sin reconfigurar nada, pero hace que todos dependan
 de ese endpoint; por eso el ADR lo descarta de momento.
 
-### Dónde guardará el token Angular
+### Dónde guarda el token Angular
 
 | Opción | XSS (JS malicioso en tu web) | CSRF |
 |---|---|---|
 | Memoria (variable) | Más difícil de robar, pero se pierde al recargar | No aplica |
-| `localStorage` | Lo puede leer cualquier script | No aplica |
+| `localStorage` ✅ | Lo puede leer cualquier script | No aplica |
 | Cookie `HttpOnly` | El JS no puede leerla | **Sí aplica** → reactivar CSRF |
 
-Se decidirá en "Crear login y registro en Angular".
+**Elegida: `localStorage`** (`AuthService` de `fitness-web`), para que la sesión sobreviva a recargar la página.
+El razonamiento está en `fitness-web/notes/auth-token-storage.md`.
 
 ---
 

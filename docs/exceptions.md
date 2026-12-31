@@ -120,7 +120,7 @@ public class GlobalExceptionHandler {
         // Aquí decides qué HTTP status, qué cuerpo de respuesta, etc.
         return new ResponseEntity<>(
             new ErrorResponse(404, "Not Found", ex.getMessage(), null,
-                              LocalDateTime.now(), req.getDescription(false)),
+                              Instant.now(), req.getDescription(false)),
             HttpStatus.NOT_FOUND
         );
     }
@@ -159,7 +159,9 @@ Response HTTP con el status y body correctos
 |---|---|---|
 | 400 Bad Request | Formato del request inválido (campo vacío, tipo incorrecto) | `MethodArgumentNotValidException` (Spring) |
 | 400 Bad Request | Falta un `@RequestParam` obligatorio | `MissingServletRequestParameterException` (Spring) |
+| 401 Unauthorized | Login con credenciales incorrectas | `AuthenticationException` (Spring Security) |
 | 403 Forbidden | Autenticado pero sin el rol necesario | `AccessDeniedException` (la lanza `@PreAuthorize`, ver [`spring-security.md` § 11](spring-security.md)) |
+| 403 Forbidden | Registro con un código de invitación incorrecto | `InvalidInviteCodeException` (ver [`spring-security.md` § 12](spring-security.md)) |
 | 404 Not Found | Entidad no encontrada | `EntityNotFoundException` |
 | 409 Conflict | Choca con el estado de la BD (duplicado, recurso en uso) | `ConflictException` |
 | 409 Conflict (red de seguridad) | Una constraint de la BD falla sin validación previa | `DataIntegrityViolationException` → mensaje genérico |
@@ -257,7 +259,9 @@ throw new RuntimeException("Error al guardar la rutina", e);
 ```
 exception/
 ├── EntityNotFoundException.java      → 404, entidad no encontrada en BD
-└── BusinessValidationException.java  → 422, regla de negocio violada
+├── BusinessValidationException.java  → 422, regla de negocio violada
+├── ConflictException.java            → 409, choque con el estado existente
+└── InvalidInviteCodeException.java   → 403, código de invitación del registro incorrecto
 
 dto/
 └── ErrorResponse.java                → record con el cuerpo de error de la API
